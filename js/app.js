@@ -5,6 +5,7 @@ import { processPrimerServicioBase } from './logic/primerServicioLogic.js?v=2.9'
 import { processMainBaseInactivos } from './logic/inactivosLogic.js?v=2.9';
 import { initAuth, adminMode } from './auth/accessController.js?v=2.9';
 import { initPipelineManager } from './ui/pipelineManager.js?v=2.9';
+import { registrarMetaDiariaSilenciosa } from './logic/auditoriaLogic.js?v=2.9';
 //#endregion
 
 //#region SECCIÓN 2: ESTADO GLOBAL Y MEMORIA EN TIEMPO REAL
@@ -173,6 +174,7 @@ async function syncWithFirebase() {
             database.push({ firebaseId: docSnap.id, ...docSnap.data() });
         });
         renderTable();
+        registrarMetaDiariaSilenciosa(database);
         uploadStatus.textContent = "Nube sincronizada ✅";
         setTimeout(() => uploadStatus.textContent = "", 3000);
     } catch (e) {

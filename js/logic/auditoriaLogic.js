@@ -1,6 +1,6 @@
 // =====================================================================
 // ARCHIVO: /js/logic/auditoriaLogic.js
-// OBJETIVO: Auditor silencioso de productividad y alertas (0 lecturas)
+// OBJETIVO: Auditor silencioso + Meta Diaria de Contacto (0 lecturas)
 // COLECCIÓN FIRESTORE: auditoria_citas / {YYYY-MM-DD}
 // =====================================================================
 import { doc, setDoc, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
@@ -56,20 +56,85 @@ function calcularFechaContactoEsperada(client, pasoEvaluado) {
     targetDate.setHours(0, 0, 0, 0);
     return targetDate;
 }
+
+function esMismoDia(fechaA, fechaB) {
+    if (!fechaA || !fechaB) return false;
+    return (
+        fechaA.getFullYear() === fechaB.getFullYear() &&
+        fechaA.getMonth() === fechaB.getMonth() &&
+        fechaA.getDate() === fechaB.getDate()
+    );
+}
 //#endregion
 
-//#region SECCIÓN 2: MOTOR DE DETECCIÓN DE ALERTAS Y REGISTRO EN FIRESTORE
+//#region SECCIÓN 2: META DIARIA (0 LECTURAS · MÁXIMO 1 ESCRITURA POR SESIÓN)
+export async function registrarMetaDiariaSilenciosa(allDatabase) {
+    try {
+        if (!Array.isArray(allDatabase) || allDatabase.length === 0) return;
+
+        const now = new Date();
+        const fechaHoy = getFechaHoyISO(now);
+        const flagKey = `crm_meta_enviada_${fechaHoy}`;
+
+        // Candado: si ya se envió la meta en esta sesión, no vuelve a escribir en Firebase
+        if (sessionStorage.getItem(flagKey) === '1') return;
+
+        const hoyCero = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const metaIds = [];
+
+        allDatabase.forEach((client) => {
+            if (!client || client.tab_type === 'papelera') return;
+            if (
+                client.agendo === 'SI' ||
+                client.contactado === 'CITA_EFECTIVA' ||
+                client.contactado === 'PROACTIVO' ||
+                client.contactado === 'PROACTIVO_CONFIRMADO' ||
+                client.contactado === 'PERDIDO'
+            ) {
+                return;
+            }
+
+            const fechaEsperada = calcularFechaContactoEsperada(client, client.paso_actual || 0);
+            if (esMismoDia(fechaEsperada, hoyCero)) {
+                const cid = client.firebaseId || client.vin;
+                if (cid) metaIds.push(cid);
+            }
+        });
+
+        sessionStorage.setItem(flagKey, '1');
+        if (metaIds.length === 0) return;
+
+        await setDoc(
+            doc(db, "auditoria_citas", fechaHoy),
+            {
+                fecha: fechaHoy,
+                meta_ids: arrayUnion(...metaIds)
+            },
+            { merge: true }
+        );
+    } catch (err) {
+        console.warn("Meta diaria silenciosa omitida:", err);
+    }
+}
+//#endregion
+
+//#region SECCIÓN 3: MOTOR DE DETECCIÓN DE ALERTAS Y REGISTRO EN FIRESTORE
 export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPrevio, comentario }) {
     try {
         const now = new Date();
         const ts = now.getTime();
         const fechaHoy = getFechaHoyISO(now);
         const hora = getHoraStr(now);
+        const hoyCero = new Date(now.getFullYear(), now.getMonth(), now.getDate());
         const state = getSessionState(fechaHoy);
 
         const alertasDetectadas = [];
         const vin = client.vin || 'N/D';
         const nombre = client.cliente || 'Sin Nombre';
+        const clientId = client.firebaseId || vin;
+
+        const fechaEsperada = calcularFechaContactoEsperada(client, pasoPrevio);
+        const fueDeLaMetaHoy = esMismoDia(fechaEsperada, hoyCero);
 
         // 1. ALERTA RÁFAGA: menos de 45 segundos entre un cliente y otro
         if (state.lastTs && (ts - state.lastTs) < 45000) {
@@ -80,12 +145,11 @@ export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPre
                 cliente: nombre,
                 vin,
                 codigo: 'RAFAGA',
-                detalle: `Llenado rápido: ${segs}s desde la gestión anterior.`
+                detalle: `Llenado rápido (${segs}s)`
             });
         }
 
         // 2. ALERTA DOBLE TOQUE: gestionó al mismo cliente más de 1 vez el mismo día
-        const clientId = client.firebaseId || vin;
         if (state.touchedClients[clientId]) {
             alertasDetectadas.push({
                 hora,
@@ -93,26 +157,22 @@ export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPre
                 cliente: nombre,
                 vin,
                 codigo: 'DOBLE_TOQUE',
-                detalle: `Mismo cliente gestionado ${state.touchedClients[clientId] + 1} veces hoy.`
+                detalle: `Tocado ${state.touchedClients[clientId] + 1} veces hoy`
             });
         }
 
         // 3. ALERTA CONTACTO ADELANTADO: avanzó un paso cuya fecha programada aún es futura
-        if (tipoAccion === 'AVANZAR') {
-            const fechaEsperada = calcularFechaContactoEsperada(client, pasoPrevio);
-            const hoyCero = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-            if (fechaEsperada && fechaEsperada > hoyCero) {
-                const dd = String(fechaEsperada.getDate()).padStart(2, '0');
-                const mm = String(fechaEsperada.getMonth() + 1).padStart(2, '0');
-                alertasDetectadas.push({
-                    hora,
-                    ts,
-                    cliente: nombre,
-                    vin,
-                    codigo: 'ADELANTADO',
-                    detalle: `Contacto adelantado: le tocaba el ${dd}/${mm}/${fechaEsperada.getFullYear()}.`
-                });
-            }
+        if (tipoAccion === 'AVANZAR' && fechaEsperada && fechaEsperada > hoyCero) {
+            const dd = String(fechaEsperada.getDate()).padStart(2, '0');
+            const mm = String(fechaEsperada.getMonth() + 1).padStart(2, '0');
+            alertasDetectadas.push({
+                hora,
+                ts,
+                cliente: nombre,
+                vin,
+                codigo: 'ADELANTADO',
+                detalle: `Le tocaba el ${dd}/${mm}/${fechaEsperada.getFullYear()}`
+            });
         }
 
         // 4. ALERTA REPETITIVO: 5 comentarios idénticos seguidos en menos de 5 minutos
@@ -130,9 +190,9 @@ export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPre
                         cliente: nombre,
                         vin,
                         codigo: 'REPETITIVO',
-                        detalle: `5 comentarios iguales seguidos ("${comentario}") en menos de 5 min.`
+                        detalle: `5 iguales seguidos en <5 min`
                     });
-                    state.recentComments = []; // Reinicia ventana para no spamear
+                    state.recentComments = [];
                 }
             }
         }
@@ -142,17 +202,19 @@ export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPre
         state.touchedClients[clientId] = (state.touchedClients[clientId] || 0) + 1;
         saveSessionState(state);
 
-        // Evento individual para trazabilidad en tu otro tablero
+        // Evento individual para bitácora unificada en main
         const evento = {
             hora,
             ts,
             cliente: nombre,
             vin,
             tab: client.tab_type || 'activos',
-            tipo: tipoAccion, // AVANZAR | EXITO_CITA | CONFIRMAR_PAUSA
+            tipo: tipoAccion,
             paso: pasoPrevio + 1,
             comentario: comentario || '',
-            alertas: alertasDetectadas.map(a => a.codigo)
+            en_meta_hoy: fueDeLaMetaHoy,
+            alertas: alertasDetectadas.map(a => a.codigo),
+            alertas_detalle: alertasDetectadas.map(a => a.detalle).join(' · ')
         };
 
         // Payload atómico (0 lecturas, 1 escritura en auditoria_citas/{YYYY-MM-DD})
@@ -167,6 +229,11 @@ export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPre
             eventos: arrayUnion(evento)
         };
 
+        if (fueDeLaMetaHoy && clientId) {
+            payload.meta_ids = arrayUnion(clientId);
+            payload.contactados_meta_ids = arrayUnion(clientId);
+        }
+
         if (alertasDetectadas.length > 0) {
             payload.total_alertas = increment(alertasDetectadas.length);
             payload.alertas = arrayUnion(...alertasDetectadas);
@@ -174,7 +241,6 @@ export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPre
 
         await setDoc(doc(db, "auditoria_citas", fechaHoy), payload, { merge: true });
     } catch (err) {
-        // Silencioso: nunca interrumpe ni alerta a la chica de citas
         console.warn("Auditoría silenciosa omitida:", err);
     }
 }
