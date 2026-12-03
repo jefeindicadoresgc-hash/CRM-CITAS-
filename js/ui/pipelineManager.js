@@ -3,6 +3,7 @@
 // OBJETIVO: Gestión Visual del Embudo (Timeline, Citas y Pausas) - Cero Lecturas Extra
 // =====================================================================
 import { db, doc, updateDoc } from '../config/firebaseConfig.js';
+import { registrarAuditoriaSilenciosa } from '../logic/auditoriaLogic.js?v=2.9';
 
 export const TIMELINE_STEPS = [
     { name: "Inv. (45D)", action: "Invitación Inicial (45 días antes)" },
@@ -195,12 +196,14 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
 window.procesarTimeline = async function (tipoAccion) {
     const client = activeDatabase[editingIndex];
     const selectedReason = document.getElementById('timeline-reason').value;
+    const pasoPrevio = viewingStep;
 
     const now = new Date();
     const fechaLog = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
     let updateObj = {};
     let logMsg = "";
+    let comentarioAuditoria = selectedReason;
 
     if (tipoAccion === 'EXITO_CITA') {
         const citaStr = document.getElementById('cita-date').value;
@@ -211,6 +214,7 @@ window.procesarTimeline = async function (tipoAccion) {
         updateObj.paso_actual = 6;
         updateObj.fecha_cita = citaStr;
         logMsg = `${fechaLog} | CITA AGENDADA (${citaStr.replace('T', ' ')}). Acción desde paso ${viewingStep + 1}.`;
+        comentarioAuditoria = `Cita: ${citaStr}`;
     }
     else if (tipoAccion === 'CONFIRMAR_PAUSA') {
         const motivo = document.getElementById('pause-reason').value;
@@ -221,6 +225,7 @@ window.procesarTimeline = async function (tipoAccion) {
         updateObj.paso_actual = 6;
         updateObj.motivo_pausa = motivo;
         logMsg = `${fechaLog} | CLIENTE PERDIDO: ${motivo}.`;
+        comentarioAuditoria = motivo;
     }
     else if (tipoAccion === 'AVANZAR') {
         if (!selectedReason) return alert("Selecciona un motivo del listado superior.");
@@ -245,6 +250,14 @@ window.procesarTimeline = async function (tipoAccion) {
 
     await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
 
+    // Registro silencioso en auditoria_citas/{YYYY-MM-DD} (no bloquea la interfaz)
+    registrarAuditoriaSilenciosa({
+        client,
+        tipoAccion,
+        pasoPrevio,
+        comentario: comentarioAuditoria
+    });
+
     // Actualización directa en RAM: 0 lecturas a Firebase
     Object.assign(client, updateObj);
     viewingStep = client.paso_actual || 0;
@@ -252,6 +265,7 @@ window.procesarTimeline = async function (tipoAccion) {
     renderModalHistory(client);
     renderCallback();
 };
+//#endregion
 
 //#region SECCIÓN 4: FUNCIONES GLOBALES DE MODALES EXTRAS
 function renderModalHistory(client) {
