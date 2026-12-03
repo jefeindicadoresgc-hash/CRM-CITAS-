@@ -3,7 +3,7 @@
 // OBJETIVO: Auditor silencioso de productividad y alertas (0 lecturas)
 // COLECCIÓN FIRESTORE: auditoria_citas / {YYYY-MM-DD}
 // =====================================================================
-import { doc, setDoc, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+import { doc, setDoc, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 import { db } from '../config/firebaseConfig.js';
 
 //#region SECCIÓN 1: UTILIDADES DE FECHA Y MEMORIA DE SESIÓN
