@@ -1,6 +1,6 @@
 // =====================================================================
 // ARCHIVO: /js/logic/auditoriaLogic.js
-// OBJETIVO: Auditor silencioso + Meta Diaria de Contacto (0 lecturas)
+// OBJETIVO: Auditor silencioso + Meta Diaria + Rezagados (+7, +15, +25)
 // COLECCIÓN FIRESTORE: auditoria_citas / {YYYY-MM-DD}
 // =====================================================================
 import { doc, setDoc, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
@@ -48,6 +48,16 @@ function calcularFechaContactoEsperada(client, pasoEvaluado) {
     if (p.length !== 3) return null;
 
     const targetDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
+
+    // Regla Rezagados (DEMORADO): 3 contactos (+7, +15 y +25 días después de su fecha de servicio)
+    if (client.es_rezagado || client.contactado === 'DEMORADO') {
+        const diasSumar = [7, 15, 25];
+        const daysToAdd = (pasoEvaluado >= 0 && pasoEvaluado < diasSumar.length) ? diasSumar[pasoEvaluado] : 25;
+        targetDate.setDate(targetDate.getDate() + daysToAdd);
+        targetDate.setHours(0, 0, 0, 0);
+        return targetDate;
+    }
+
     let diasRestar = [45, 30, 21, 15, 11, 3, 0];
     if (client.tab_type === 'inactivos') diasRestar = [15, 0];
 
@@ -93,6 +103,9 @@ export async function registrarMetaDiariaSilenciosa(allDatabase) {
             ) {
                 return;
             }
+
+            // Si es rezagado y ya completó sus 3 contactos, no cuenta para meta
+            if ((client.es_rezagado || client.contactado === 'DEMORADO') && (client.paso_actual || 0) >= 3) return;
 
             const fechaEsperada = calcularFechaContactoEsperada(client, client.paso_actual || 0);
             if (esMismoDia(fechaEsperada, hoyCero)) {
@@ -208,7 +221,7 @@ export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPre
             ts,
             cliente: nombre,
             vin,
-            tab: client.tab_type || 'activos',
+            tab: (client.es_rezagado || client.contactado === 'DEMORADO') ? 'rezagados' : (client.tab_type || 'activos'),
             tipo: tipoAccion,
             paso: pasoPrevio + 1,
             comentario: comentario || '',

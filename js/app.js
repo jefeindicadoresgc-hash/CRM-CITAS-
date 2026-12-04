@@ -203,7 +203,7 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
                 document.getElementById('view-filters').classList.remove('hidden'); 
                 document.getElementById('papelera-filters').classList.add('hidden');
 
-                if (activeTab === 'rezagados' || isAllMode) {
+                if (isAllMode) {
                     currentFilter = 'reactivos';
                     updateFilterButtons(document.getElementById('filter-reactivos'));
                 } else {
@@ -466,8 +466,13 @@ if (btnTelefonos) {
 
             if (ops.length > 0) {
                 await commitBatchInChunks(ops);
+                // Actualización directa en RAM (0 lecturas a Firebase)
+                ops.forEach(op => {
+                    const orig = database.find(d => d.firebaseId === op.id);
+                    if (orig) Object.assign(orig, op.data);
+                });
+                renderTable();
                 uploadStatus.textContent = `Directorio actualizado (${ops.length} clientes) ✅`;
-                await syncWithFirebase();
             } else {
                 uploadStatus.textContent = "Sin cambios nuevos para ese mes.";
             }
@@ -551,7 +556,10 @@ if (btnEfectivas) {
 
         uploadStatus.textContent = "Analizando Facturas y VINs... ⏳";
         try {
-            const targetClients = database.filter(d => d.tab_type === activeTab && d.mes_anio === mesTrabajo);
+            const targetClients = activeTab === 'rezagados'
+                ? database.filter(d => (d.es_rezagado || d.contactado === 'DEMORADO') && d.mes_anio === mesTrabajo)
+                : database.filter(d => d.tab_type === activeTab && d.mes_anio === mesTrabajo);
+
             const resultUpdates = await markEffectiveAppointments(fileFacturas, fileAsesores, targetClients, mesTrabajo);
 
             if (resultUpdates.length > 0) {
@@ -564,7 +572,15 @@ if (btnEfectivas) {
                     }
                 }));
                 await commitBatchInChunks(ops);
-                await syncWithFirebase();
+
+                // Actualización directa en RAM (0 lecturas a Firebase)
+                ops.forEach(op => {
+                    const orig = database.find(d => d.firebaseId === op.id);
+                    if (orig) Object.assign(orig, op.data);
+                });
+                renderTable();
+
+                uploadStatus.textContent = `✅ Citas efectivas actualizadas (${resultUpdates.length}).`;
                 alert(`✅ ¡ÉXITO! Se marcaron ${resultUpdates.length} servicios nuevos exitosamente.`);
             } else {
                 alert("⚠️ No se encontraron nuevas coincidencias para Citas.");
@@ -653,29 +669,91 @@ if (btnPrepiking) {
 //#endregion
 
 //#region SECCIÓN 8: MOTOR DE MATEMÁTICA Y DIBUJO DE TABLA
+function getMesAnteriorStr(mesAnio) {
+    if (!mesAnio || !mesAnio.includes('-')) return '';
+    const [y, m] = mesAnio.split('-').map(Number);
+    const d = new Date(y, m - 2, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+// Incluye tanto "Pendientes de Cita" como "Citados Pendientes" que no asistieron
+function esPendienteParaRezagado(d) {
+    return (
+        (d.tab_type === 'activos' || d.tab_type === 'primer') &&
+        !d.es_rezagado &&
+        d.contactado !== 'CITA_EFECTIVA' &&
+        d.contactado !== 'PROACTIVO' &&
+        d.contactado !== 'PROACTIVO_CONFIRMADO' &&
+        d.contactado !== 'PERDIDO' &&
+        d.contactado !== 'DEMORADO'
+    );
+}
+
+function renderBulkRezagadosButton(effectiveAdmin, mesActual) {
+    let btnBulk = document.getElementById('btn-bulk-rezagados');
+    const titleEl = document.getElementById('table-title');
+    if (!titleEl) return;
+
+    const today = new Date();
+    const currentMonthStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+
+    let mesOrigen = '';
+    if (activeTab === 'rezagados') {
+        mesOrigen = getMesAnteriorStr(mesActual);
+    } else if ((activeTab === 'activos' || activeTab === 'primer') && mesActual !== currentMonthStr) {
+        mesOrigen = mesActual;
+    }
+
+    const candidatos = (effectiveAdmin && mesOrigen)
+        ? database.filter(d => d.mes_anio === mesOrigen && esPendienteParaRezagado(d))
+        : [];
+
+    if (candidatos.length === 0) {
+        if (btnBulk) btnBulk.remove();
+        return;
+    }
+
+    if (!btnBulk) {
+        btnBulk = document.createElement('button');
+        btnBulk.id = 'btn-bulk-rezagados';
+        btnBulk.type = 'button';
+        btnBulk.className = 'btn-corp-outline';
+        btnBulk.style.cssText = 'color:#722227; border-color:#722227; font-size:11px; padding:5px 12px; margin-left:12px; font-weight:700; vertical-align:middle;';
+        titleEl.insertAdjacentElement('afterend', btnBulk);
+    }
+
+    const mesDestino = activeTab === 'rezagados' ? mesActual : currentMonthStr;
+    btnBulk.textContent = `⚡ Pasar Pendientes y Citados de ${formatMesCorto(mesOrigen)} a Rezagados (${candidatos.length})`;
+    btnBulk.onclick = () => window.moveMonthToDemorados(mesOrigen, mesDestino);
+}
+
 function calculateNextContact(client) {
     if (!client.proximo_servicio || client.proximo_servicio === "Sin Fecha") return { dateObj: null, text: 'N/D', isOverdue: false };
     const p = client.proximo_servicio.split('/');
     if (p.length !== 3) return { dateObj: null, text: 'N/D', isOverdue: false };
-    const targetDate = new Date(p[2], p[1]-1, p[0]);
+    const targetDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
     let step = client.paso_actual || 0;
-    
-    let diasRestar = [45, 30, 21, 15, 11, 3, 0]; 
-    if (client.tab_type === 'inactivos') diasRestar = [15, 0]; 
-    
-    let daysToSub = (step >= 0 && step < diasRestar.length) ? diasRestar[step] : 0;
-    targetDate.setDate(targetDate.getDate() - daysToSub);
-    const dd = String(targetDate.getDate()).padStart(2, '0'); 
-    const mm = String(targetDate.getMonth()+1).padStart(2, '0');
-    const today = new Date(); today.setHours(0,0,0,0);
+
+    if (client.es_rezagado || client.contactado === 'DEMORADO') {
+        const diasSumar = [7, 15, 25];
+        const daysToAdd = (step >= 0 && step < diasSumar.length) ? diasSumar[step] : 25;
+        targetDate.setDate(targetDate.getDate() + daysToAdd);
+    } else {
+        let diasRestar = [45, 30, 21, 15, 11, 3, 0];
+        if (client.tab_type === 'inactivos') diasRestar = [15, 0];
+        let daysToSub = (step >= 0 && step < diasRestar.length) ? diasRestar[step] : 0;
+        targetDate.setDate(targetDate.getDate() - daysToSub);
+    }
+
+    const dd = String(targetDate.getDate()).padStart(2, '0');
+    const mm = String(targetDate.getMonth() + 1).padStart(2, '0');
+    const today = new Date(); today.setHours(0, 0, 0, 0);
     return { dateObj: targetDate, text: `${dd}/${mm}/${targetDate.getFullYear()}`, isOverdue: targetDate <= today };
 }
 
 function renderTable() {
-    // En MODO ALL se desactiva por completo el modo administrador
     const effectiveAdmin = adminMode && !isAllMode;
 
-    // Mostrar/Ocultar pestaña Papelera solo para el Administrador
     const tabPapelera = document.getElementById('tab-papelera');
     if (tabPapelera) {
         if (effectiveAdmin) tabPapelera.classList.remove('hidden');
@@ -692,43 +770,62 @@ function renderTable() {
         document.getElementById('papelera-filters').classList.add('hidden');
     }
 
+    // Ocultar filtro "Proactivos" únicamente en la pestaña Rezagados
+    const btnFilterProactivos = document.getElementById('filter-proactivos');
+    if (btnFilterProactivos) {
+        btnFilterProactivos.classList.toggle('hidden', activeTab === 'rezagados');
+    }
+
     const panelTitle = document.getElementById('title-upload-base');
     const panelDesc = document.getElementById('desc-upload-base');
+    const panelOp1 = document.getElementById('excel-upload')?.closest('.admin-card');
     const panelOp2 = document.getElementById('panel-opcion-2');
     const panelOp3 = document.getElementById('panel-opcion-3');
     const panelOp4 = document.getElementById('panel-opcion-4');
+    const panelOp5 = document.getElementById('panel-opcion-5');
     const panelOp6 = document.getElementById('panel-opcion-6');
-    const btnProcess = document.getElementById('btn-process-excel'); 
-    
-    if (activeTab === 'papelera' || activeTab === 'rezagados' || !effectiveAdmin) {
+    const btnProcess = document.getElementById('btn-process-excel');
+
+    if (activeTab === 'papelera' || !effectiveAdmin) {
         document.getElementById('upload-panel').classList.add('hidden');
+    } else if (effectiveAdmin && activeTab === 'rezagados') {
+        // En Rezagados solo habilitamos Citas Efectivas (04) y Confirma Prepiking (06)
+        document.getElementById('upload-panel').classList.remove('hidden');
+        if (panelOp1) panelOp1.classList.add('hidden');
+        if (panelOp2) panelOp2.classList.add('hidden');
+        if (panelOp3) panelOp3.classList.add('hidden');
+        if (panelOp5) panelOp5.classList.add('hidden');
+        if (panelOp4) panelOp4.classList.remove('hidden');
+        if (panelOp6) panelOp6.classList.remove('hidden');
     } else if (effectiveAdmin && (activeTab === 'activos' || activeTab === 'primer' || activeTab === 'inactivos')) {
         document.getElementById('upload-panel').classList.remove('hidden');
+        if (panelOp1) panelOp1.classList.remove('hidden');
+        if (panelOp5) panelOp5.classList.remove('hidden');
         if (panelTitle && panelDesc) {
             if (activeTab === 'primer') {
                 panelTitle.textContent = "Carga de ventas";
                 panelDesc.textContent = "Calcula 6 meses desde fecha de entrega";
-                if(btnProcess) btnProcess.textContent = "Procesar";
-                if(panelOp2) panelOp2.classList.add('hidden');
-                if(panelOp3) panelOp3.classList.add('hidden');
-                if(panelOp4) panelOp4.classList.remove('hidden');
-                if(panelOp6) panelOp6.classList.remove('hidden');
+                if (btnProcess) btnProcess.textContent = "Procesar";
+                if (panelOp2) panelOp2.classList.add('hidden');
+                if (panelOp3) panelOp3.classList.add('hidden');
+                if (panelOp4) panelOp4.classList.remove('hidden');
+                if (panelOp6) panelOp6.classList.remove('hidden');
             } else if (activeTab === 'inactivos') {
                 panelTitle.textContent = "Filtro histórico";
                 panelDesc.textContent = "Descarga Excel (1 a 3 años, sin nube)";
-                if(btnProcess) btnProcess.textContent = "Descargar Excel"; 
-                if(panelOp2) panelOp2.classList.remove('hidden');
-                if(panelOp3) panelOp3.classList.remove('hidden');
-                if(panelOp4) panelOp4.classList.add('hidden');
-                if(panelOp6) panelOp6.classList.add('hidden');
+                if (btnProcess) btnProcess.textContent = "Descargar Excel";
+                if (panelOp2) panelOp2.classList.remove('hidden');
+                if (panelOp3) panelOp3.classList.remove('hidden');
+                if (panelOp4) panelOp4.classList.add('hidden');
+                if (panelOp6) panelOp6.classList.add('hidden');
             } else {
                 panelTitle.textContent = "Carga de base";
                 panelDesc.textContent = "Filtra a 6 meses y detecta proactivos";
-                if(btnProcess) btnProcess.textContent = "Procesar";
-                if(panelOp2) panelOp2.classList.remove('hidden');
-                if(panelOp3) panelOp3.classList.remove('hidden');
-                if(panelOp4) panelOp4.classList.remove('hidden');
-                if(panelOp6) panelOp6.classList.remove('hidden');
+                if (btnProcess) btnProcess.textContent = "Procesar";
+                if (panelOp2) panelOp2.classList.remove('hidden');
+                if (panelOp3) panelOp3.classList.remove('hidden');
+                if (panelOp4) panelOp4.classList.remove('hidden');
+                if (panelOp6) panelOp6.classList.remove('hidden');
             }
         }
     }
@@ -737,7 +834,8 @@ function renderTable() {
     const allMonths = (isAllMode && activeTab !== 'inactivos') ? getAllModeMonths() : [mesActual];
     const matchMes = (d) => allMonths.includes(d.mes_anio);
 
-    // Actualizar etiqueta superior de meses en MODO ALL según la pestaña activa
+    renderBulkRezagadosButton(effectiveAdmin, mesActual);
+
     const badgeAll = document.getElementById('all-months-badge');
     if (isAllMode && badgeAll) {
         badgeAll.textContent = allMonths.map(formatMesCorto).join(' · ');
@@ -747,137 +845,158 @@ function renderTable() {
     if (activeTab === 'papelera') {
         baseData = database.filter(d => d.tab_type === 'papelera' && d.old_tab === papeleraSubTab);
     } else if (activeTab === 'rezagados') {
-        baseData = database.filter(d => d.contactado === 'DEMORADO' && matchMes(d));
+        baseData = database.filter(d => (d.es_rezagado || d.contactado === 'DEMORADO') && matchMes(d));
     } else {
         baseData = database.filter(d => d.tab_type === activeTab && matchMes(d));
     }
 
-    // Regla única para Citados Pendientes (excluye Efectivas, Proactivos y Perdidos)
     const isCitadoPendiente = (d) =>
         d.agendo === 'SI' &&
         d.contactado !== 'CITA_EFECTIVA' &&
         d.contactado !== 'PROACTIVO' &&
         d.contactado !== 'PROACTIVO_CONFIRMADO' &&
         d.contactado !== 'PERDIDO';
-    
-    // KPIs: suman automáticamente los 3 meses en MODO ALL
-    if (activeTab !== 'papelera' && activeTab !== 'rezagados') {
-        const statTotal = document.getElementById('stat-total');
-        if(statTotal) statTotal.textContent = baseData.length;
-        
-        const statReact = document.getElementById('stat-reactivos');
-        if(statReact) statReact.textContent = baseData.filter(d => d.contactado !== 'CITA_EFECTIVA' && d.contactado !== 'PROACTIVO_CONFIRMADO' && d.contactado !== 'PERDIDO' && d.contactado !== 'PROACTIVO' && d.contactado !== 'DEMORADO' && d.agendo !== 'SI').length;
-        
-        const statAgen = document.getElementById('stat-agendados');
-        if(statAgen) statAgen.textContent = baseData.filter(isCitadoPendiente).length;
-        
-        const statEfec = document.getElementById('stat-efectivas');
-        if(statEfec) statEfec.textContent = baseData.filter(d => d.contactado === 'CITA_EFECTIVA').length;
-        
-        const statPro = document.getElementById('stat-proactivos');
-        if(statPro) statPro.textContent = baseData.filter(d => d.contactado === 'PROACTIVO' || d.contactado === 'PROACTIVO_CONFIRMADO').length;
-        
-        const statPer = document.getElementById('stat-perdidos');
-        if(statPer) statPer.textContent = baseData.filter(d => d.contactado === 'PERDIDO').length;
-    }
-    
-    let dataToShow = [...baseData];
-    
-    if (activeTab !== 'papelera') {
-        if (activeTab === 'rezagados') {
-            if (currentFilter !== 'reactivos' && currentFilter !== 'all') dataToShow = [];
-            dataToShow.sort((a, b) => (calculateNextContact(a).dateObj || new Date(2100,0,1)) - (calculateNextContact(b).dateObj || new Date(2100,0,1)));
+
+    const isReactivoVisible = (d) => {
+        if (d.contactado === 'CITA_EFECTIVA' || d.contactado === 'PROACTIVO_CONFIRMADO' || d.contactado === 'PERDIDO' || d.contactado === 'PROACTIVO' || d.agendo === 'SI') {
+            return false;
         }
-        else if (currentFilter === 'proactivos') {
-            dataToShow = dataToShow.filter(d => d.contactado === 'PROACTIVO' || d.contactado === 'PROACTIVO_CONFIRMADO');
+        if (d.es_rezagado || d.contactado === 'DEMORADO') {
+            if (activeTab === 'rezagados') return true;
+            return isAllMode && (d.paso_actual || 0) < 3;
+        }
+        return true;
+    };
+
+    // KPIs activos en todas las pestañas (incluido Rezagados)
+    if (activeTab !== 'papelera') {
+        const statTotal = document.getElementById('stat-total');
+        if (statTotal) statTotal.textContent = baseData.length;
+
+        const statReact = document.getElementById('stat-reactivos');
+        if (statReact) statReact.textContent = baseData.filter(isReactivoVisible).length;
+
+        const statAgen = document.getElementById('stat-agendados');
+        if (statAgen) statAgen.textContent = baseData.filter(isCitadoPendiente).length;
+
+        const statEfec = document.getElementById('stat-efectivas');
+        if (statEfec) statEfec.textContent = baseData.filter(d => d.contactado === 'CITA_EFECTIVA').length;
+
+        const statPro = document.getElementById('stat-proactivos');
+        if (statPro) statPro.textContent = activeTab === 'rezagados' ? 0 : baseData.filter(d => d.contactado === 'PROACTIVO' || d.contactado === 'PROACTIVO_CONFIRMADO').length;
+
+        const statPer = document.getElementById('stat-perdidos');
+        if (statPer) statPer.textContent = baseData.filter(d => d.contactado === 'PERDIDO').length;
+    }
+
+    let dataToShow = [...baseData];
+
+    if (activeTab !== 'papelera') {
+        if (currentFilter === 'proactivos') {
+            dataToShow = activeTab === 'rezagados' ? [] : dataToShow.filter(d => d.contactado === 'PROACTIVO' || d.contactado === 'PROACTIVO_CONFIRMADO');
             dataToShow.sort((a, b) => {
-                const parseDate = (dStr) => { if(!dStr) return 0; const p = String(dStr).split('/'); return p.length===3 ? new Date(p[2], p[1]-1, p[0]).getTime() : 0; };
+                const parseDate = (dStr) => { if (!dStr) return 0; const p = String(dStr).split('/'); return p.length === 3 ? new Date(p[2], p[1] - 1, p[0]).getTime() : 0; };
                 return parseDate(b.fecha_proactivo) - parseDate(a.fecha_proactivo);
             });
-        } 
+        }
         else if (currentFilter === 'reactivos') {
-            dataToShow = dataToShow.filter(d => d.contactado !== 'CITA_EFECTIVA' && d.contactado !== 'PROACTIVO_CONFIRMADO' && d.contactado !== 'PERDIDO' && d.contactado !== 'PROACTIVO' && d.contactado !== 'DEMORADO' && d.agendo !== 'SI');
-            dataToShow.sort((a, b) => (calculateNextContact(a).dateObj || new Date(2100,0,1)) - (calculateNextContact(b).dateObj || new Date(2100,0,1)));
+            dataToShow = dataToShow.filter(isReactivoVisible);
+            dataToShow.sort((a, b) => {
+                const dA = calculateNextContact(a).dateObj || new Date(2100, 0, 1);
+                const dB = calculateNextContact(b).dateObj || new Date(2100, 0, 1);
+                const diff = dA - dB;
+                if (diff !== 0) return diff;
+                return ((b.es_rezagado || b.contactado === 'DEMORADO') ? 1 : 0) - ((a.es_rezagado || a.contactado === 'DEMORADO') ? 1 : 0);
+            });
         }
         else if (currentFilter === 'agendados') {
             dataToShow = dataToShow.filter(isCitadoPendiente);
             dataToShow.sort((a, b) => (a.fecha_cita ? new Date(a.fecha_cita).getTime() : 0) - (b.fecha_cita ? new Date(b.fecha_cita).getTime() : 0));
         }
-        else if (currentFilter === 'efectivas') { 
-            dataToShow = dataToShow.filter(d => d.contactado === 'CITA_EFECTIVA'); 
+        else if (currentFilter === 'efectivas') {
+            dataToShow = dataToShow.filter(d => d.contactado === 'CITA_EFECTIVA');
             dataToShow.sort((a, b) => {
-                const parseDate = (dStr) => { 
-                    if(!dStr || typeof dStr !== 'string' || dStr === 'Sin Fecha') return 0; 
-                    const p = dStr.split('/'); 
-                    return p.length === 3 ? new Date(parseInt(p[2]), parseInt(p[1])-1, parseInt(p[0])).getTime() : 0; 
+                const parseDate = (dStr) => {
+                    if (!dStr || typeof dStr !== 'string' || dStr === 'Sin Fecha') return 0;
+                    const p = dStr.split('/');
+                    return p.length === 3 ? new Date(parseInt(p[2]), parseInt(p[1]) - 1, parseInt(p[0])).getTime() : 0;
                 };
                 return parseDate(b.fecha_factura_efectiva) - parseDate(a.fecha_factura_efectiva);
             });
         }
-        else if (currentFilter === 'perdidos') { 
-            dataToShow = dataToShow.filter(d => d.contactado === 'PERDIDO'); 
+        else if (currentFilter === 'perdidos') {
+            dataToShow = dataToShow.filter(d => d.contactado === 'PERDIDO');
+        }
+        else if (activeTab === 'rezagados') {
+            dataToShow.sort((a, b) => (calculateNextContact(a).dateObj || new Date(2100, 0, 1)) - (calculateNextContact(b).dateObj || new Date(2100, 0, 1)));
         }
     }
 
     const searchTerm = document.getElementById('search-input').value.toLowerCase().trim();
-    if (searchTerm !== "") { 
-        dataToShow = dataToShow.filter(d => String(d.orden || '').toLowerCase().includes(searchTerm) || String(d.vin || '').toLowerCase().includes(searchTerm) || String(d.cliente || '').toLowerCase().includes(searchTerm)); 
+    if (searchTerm !== "") {
+        dataToShow = dataToShow.filter(d => String(d.orden || '').toLowerCase().includes(searchTerm) || String(d.vin || '').toLowerCase().includes(searchTerm) || String(d.cliente || '').toLowerCase().includes(searchTerm));
     }
-    
+
     const thead = document.querySelector('.corp-table thead');
     let mesHeader = (isAllMode && activeTab !== 'inactivos') ? '<th>MES</th>' : '';
-    let extraHeaders = ''; 
+    let extraHeaders = '';
     let dynamicDateCol = '<th>PRÓXIMO (6M)</th>';
     let statusHeader = '<th>ESTATUS</th>';
     let actionHeader = '<th style="text-align: right;">ACCIÓN</th>';
 
     if (activeTab === 'primer' && currentFilter !== 'efectivas' && currentFilter !== 'perdidos') {
         extraHeaders = '<th>VENDEDOR</th>';
-    } else if (currentFilter === 'proactivos' && activeTab === 'activos') { 
-        extraHeaders = '<th>ASESOR</th>'; 
-    } 
-    
+    } else if (currentFilter === 'proactivos' && activeTab === 'activos') {
+        extraHeaders = '<th>ASESOR</th>';
+    }
+
     if (activeTab === 'inactivos' && currentFilter === 'reactivos') {
         dynamicDateCol = '<th>PRÓXIMO CONTACTO</th>';
-        statusHeader = '<th>AÑO ÚLTIMA VISITA</th>'; 
+        statusHeader = '<th>AÑO ÚLTIMA VISITA</th>';
     } else if (currentFilter === 'proactivos') {
-        if (activeTab === 'primer') { dynamicDateCol = '<th style="color:#c98a1c;">FECHA FACTURA</th>'; statusHeader = ''; actionHeader = ''; } 
+        if (activeTab === 'primer') { dynamicDateCol = '<th style="color:#c98a1c;">FECHA FACTURA</th>'; statusHeader = ''; actionHeader = ''; }
         else { dynamicDateCol = '<th>FECHA SERVICIO</th>'; }
-    } else if (currentFilter === 'reactivos' || activeTab === 'rezagados') { 
+    } else if (currentFilter === 'reactivos' || (activeTab === 'rezagados' && currentFilter === 'all')) {
         dynamicDateCol = '<th>PRÓXIMO CONTACTO</th>';
-    } else if (currentFilter === 'agendados') { 
-        dynamicDateCol = '<th>FECHA CITA</th>'; if (effectiveAdmin) extraHeaders += '<th>RETORNO</th>'; 
-    } else if (currentFilter === 'efectivas') { 
-        dynamicDateCol = '<th style="color:#547a53;">SERVICIO REALIZADO</th>'; 
-        statusHeader = '<th style="color:#547a53;">FECHA FACTURA</th>'; actionHeader = ''; 
-    } else if (currentFilter === 'perdidos') { 
-        dynamicDateCol = '<th>MOTIVO PÉRDIDA</th>'; if (!effectiveAdmin) actionHeader = ''; 
+    } else if (currentFilter === 'agendados') {
+        dynamicDateCol = '<th>FECHA CITA</th>'; if (effectiveAdmin) extraHeaders += '<th>RETORNO</th>';
+    } else if (currentFilter === 'efectivas') {
+        dynamicDateCol = '<th style="color:#547a53;">SERVICIO REALIZADO</th>';
+        statusHeader = '<th style="color:#547a53;">FECHA FACTURA</th>'; actionHeader = '';
+    } else if (currentFilter === 'perdidos') {
+        dynamicDateCol = '<th>MOTIVO PÉRDIDA</th>'; if (!effectiveAdmin) actionHeader = '';
     }
-    
+
     thead.innerHTML = `<tr>${mesHeader}<th>ORDEN / VIN</th><th>CLIENTE</th><th>TELÉFONO</th>${extraHeaders}<th>ÚLTIMO SERVICIO</th>${dynamicDateCol}${statusHeader}${actionHeader}</tr>`;
 
     if (dataToShow.length === 0) { tableBody.innerHTML = `<tr><td colspan="11" style="text-align:center; color:#6e655c; padding: 40px;">No hay registros en esta etapa.</td></tr>`; return; }
-    
+
     let html = '';
     dataToShow.forEach((d) => {
         const realIndex = database.findIndex(x => x.firebaseId === d.firebaseId);
-        
+        const esRezagado = Boolean(d.es_rezagado || d.contactado === 'DEMORADO');
+        const colorTinto = '#722227';
+
         let statusTag = '';
         if (d.contactado === 'PROACTIVO') statusTag = `<span class="status-dot st-proactivo"></span>Por Confirmar`;
         else if (d.contactado === 'PROACTIVO_CONFIRMADO') statusTag = '<span class="status-dot st-efectivo"></span>Confirmado';
         else if (d.contactado === 'PERDIDO') statusTag = '<span class="status-dot st-perdido"></span>Perdido';
         else if (d.contactado === 'CITA_EFECTIVA') statusTag = '<span class="status-dot st-efectivo"></span>Cita Efectiva';
         else if (d.agendo === 'SI') statusTag = '<span class="status-dot st-agendado"></span>Citado';
-        else if (d.contactado === 'DEMORADO') statusTag = '<span class="status-dot" style="background:#c98a1c;"></span>Rezagado';
+        else if (esRezagado) {
+            const pasoNum = Math.min((d.paso_actual || 0) + 1, 3);
+            const txtRezagado = (d.paso_actual || 0) >= 3 ? 'Rezagado (3/3)' : `PRIORIDAD (${pasoNum}/3)`;
+            statusTag = `<span class="status-dot" style="background:${colorTinto};"></span><span style="color:${colorTinto}; font-weight:700;">${txtRezagado}</span>`;
+        }
         else statusTag = '<span class="status-dot st-reactivo"></span>Pendiente Cita';
 
         let tdAction = '';
         if (actionHeader !== '') {
             let actionButtons = `<button class="btn-action-clean" onclick="window.openModal(${realIndex})">Gestionar</button>`;
-            
+
             const today = new Date();
             const currentMonthStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
-            if (effectiveAdmin && currentFilter === 'reactivos' && (activeTab === 'activos' || activeTab === 'primer') && mesActual !== currentMonthStr) {
+            if (effectiveAdmin && (currentFilter === 'reactivos' || currentFilter === 'agendados') && (activeTab === 'activos' || activeTab === 'primer') && mesActual !== currentMonthStr && !esRezagado) {
                 actionButtons += `<br><button class="btn-corp-outline" style="color:#c98a1c; border-color:#c98a1c; font-size:10px; padding:3px 6px; margin-top:5px; width:100%;" onclick="window.moveToDemorados(${realIndex})">➡️ A Rezagados</button>`;
             }
 
@@ -896,64 +1015,71 @@ function renderTable() {
             const nextCont = calculateNextContact(d);
             fechaColHtml = nextCont.isOverdue ? `<span style="color:#ff3b30; font-weight:600;">${nextCont.text} (Atrasado)</span>` : `<span style="color:#6e655c;">${nextCont.text}</span>`;
             statusTagOrDate = `<span style="color:#722227; font-size:11px; font-weight:600;">${d.fecha_ultima_factura || 'Histórica'}</span>`;
-        } 
+        }
         else if (currentFilter === 'proactivos') {
             if (activeTab === 'primer') fechaColHtml = `<span style="color:var(--am-ink); font-weight:700;">${d.fecha_factura_efectiva || 'Sin Fecha'}</span>`;
             else fechaColHtml = d.fecha_proactivo || d.proximo_servicio || '-';
         }
-        else if (currentFilter === 'reactivos' || activeTab === 'rezagados') {
+        else if (currentFilter === 'reactivos' || (activeTab === 'rezagados' && currentFilter === 'all')) {
             const nextCont = calculateNextContact(d);
-            fechaColHtml = nextCont.isOverdue ? `<span style="color:#ff3b30; font-weight:600;">${nextCont.text} (Atrasado)</span>` : `<span style="color:#6e655c;">${nextCont.text}</span>`;
+            fechaColHtml = nextCont.isOverdue
+                ? `<span style="color:${esRezagado ? colorTinto : '#ff3b30'}; font-weight:700;">${nextCont.text} (Atrasado)</span>`
+                : `<span style="color:${esRezagado ? colorTinto : '#6e655c'}; font-weight:${esRezagado ? '700' : '400'};">${nextCont.text}</span>`;
         } else if (currentFilter === 'agendados') {
-            if (d.fecha_cita) { 
-                const parts = d.fecha_cita.split('-'); 
-                if(parts.length === 3) fechaColHtml = `<span style="color:var(--am-ink); font-weight:600;">${parts[2]}/${parts[1]}/${parts[0]}</span>`;
-                else fechaColHtml = `<span style="color:var(--am-ink); font-weight:600;">${d.fecha_cita}</span>`; 
+            if (d.fecha_cita) {
+                const parts = d.fecha_cita.split('-');
+                if (parts.length === 3) fechaColHtml = `<span style="color:var(--am-ink); font-weight:600;">${parts[2]}/${parts[1]}/${parts[0]}</span>`;
+                else fechaColHtml = `<span style="color:var(--am-ink); font-weight:600;">${d.fecha_cita}</span>`;
             }
-        } else if (currentFilter === 'efectivas') { 
-            fechaColHtml = `<span style="color:#547a53; font-weight:700; font-size:11px;">${d.servicio_realizado || 'Mantenimiento Confirmado'}</span>`; 
+        } else if (currentFilter === 'efectivas') {
+            fechaColHtml = `<span style="color:#547a53; font-weight:700; font-size:11px;">${d.servicio_realizado || 'Mantenimiento Confirmado'}</span>`;
             statusTagOrDate = `<span style="font-weight:700; color:var(--am-ink);">${d.fecha_factura_efectiva || 'Sin Fecha'}</span>`;
-        } else if (currentFilter === 'perdidos') { 
-            fechaColHtml = `<span style="color:#6e655c;">${d.motivo_pausa || 'Sin motivo'}</span>`; 
+        } else if (currentFilter === 'perdidos') {
+            fechaColHtml = `<span style="color:#6e655c;">${d.motivo_pausa || 'Sin motivo'}</span>`;
         }
 
         let extraTd = '';
         if (activeTab === 'primer' && currentFilter !== 'efectivas' && currentFilter !== 'perdidos') {
             let nV = d.vendedor || 'N/A';
-            extraTd = `<td><span style="color:var(--am-ink); font-weight:600; font-size:10px;">${nV}</span></td>`;
+            extraTd = `<td><span style="color:${esRezagado ? colorTinto : 'var(--am-ink)'}; font-weight:600; font-size:10px;">${nV}</span></td>`;
         } else if (currentFilter === 'proactivos' && activeTab === 'activos') {
             let nA = d.asesor_proactivo || 'N/A';
             if (nA.toUpperCase().includes('JARED')) nA = 'Jared'; else if (nA.toUpperCase().includes('EUGENIA')) nA = 'Eugenia';
             extraTd = `<td><span style="color:var(--am-ink); font-weight:600;">${nA}</span></td>`;
-        } 
-        
+        }
+
         if (currentFilter === 'agendados' && effectiveAdmin) {
             extraTd += `<td><button class="btn-corp-outline" style="font-size:10px; padding:4px 8px; color:#c98a1c; border-color:#c98a1c;" onclick="window.returnToReactivo(${realIndex})">↺ Retornar</button></td>`;
         }
 
         let tdStatus = `<td><div style="font-size:12px; font-weight:600; color:var(--am-ink);">${statusTagOrDate}</div></td>`;
-        let vinHtml = `<span style="font-size:11px; color:var(--am-muted);">${d.vin || 'N/D'}</span>`;
-        
+        let vinHtml = `<span style="font-size:11px; color:${esRezagado ? colorTinto : 'var(--am-muted)'};">${d.vin || 'N/D'}</span>`;
+
         if (activeTab === 'primer' && currentFilter === 'proactivos') {
-            tdStatus = ''; 
+            tdStatus = '';
             if (effectiveAdmin) vinHtml = `<a href="#" onclick="window.returnProactivoToReactivo(${realIndex}); return false;" style="font-size:11px; color:#c98a1c; text-decoration:underline; font-weight:800; cursor:pointer;" title="Clic para regresar a Reactivos">${d.vin || 'N/D'} ↺</a>`;
         }
 
         let tdMes = '';
         if (isAllMode && activeTab !== 'inactivos') {
-            const idxMes = Math.max(0, allMonths.indexOf(d.mes_anio));
-            tdMes = `<td><span class="mes-pill mes-pill-${idxMes}">${formatMesCorto(d.mes_anio)}</span></td>`;
+            if (esRezagado) {
+                tdMes = `<td><span class="mes-pill" style="background:rgba(114,34,39,0.12); color:${colorTinto}; border:1px solid rgba(114,34,39,0.35); font-weight:700;">PRIORIDAD</span></td>`;
+            } else {
+                const idxMes = Math.max(0, allMonths.indexOf(d.mes_anio));
+                tdMes = `<td><span class="mes-pill mes-pill-${idxMes}">${formatMesCorto(d.mes_anio)}</span></td>`;
+            }
         }
 
-        let filaStyle = activeTab === 'rezagados' ? 'background-color: rgba(201, 138, 28, 0.06);' : '';
+        const filaStyle = esRezagado ? `background-color: rgba(114, 34, 39, 0.05); color: ${colorTinto};` : '';
+        const textColorStyle = esRezagado ? `color: ${colorTinto};` : '';
 
         html += `<tr style="${filaStyle}">
             ${tdMes}
-            <td><strong>${d.orden_proactivo || d.orden}</strong><br>${vinHtml}</td>
-            <td><div style="font-weight:600;">${d.cliente}</div></td>
-            <td>${d.telefono}</td>
+            <td style="${textColorStyle}"><strong>${d.orden_proactivo || d.orden}</strong><br>${vinHtml}</td>
+            <td><div style="font-weight:700; ${textColorStyle}">${d.cliente}</div></td>
+            <td style="${textColorStyle}">${d.telefono}</td>
             ${extraTd}
-            <td><div style="font-size:11px; color:var(--am-muted);">${servicioText}</div></td>
+            <td><div style="font-size:11px; color:${esRezagado ? colorTinto : 'var(--am-muted)'};">${servicioText}</div></td>
             <td>${fechaColHtml}</td>
             ${tdStatus}
             ${tdAction}
@@ -985,7 +1111,11 @@ window.restoreClient = async function(realIndex) {
 window.returnToReactivo = async function(realIndex) {
     if(confirm("¿Seguro que deseas retornar este cliente a PENDIENTES DE CITA? Se cancelará su cita agendada.")) {
         const client = database[realIndex];
-        const updateObj = { agendo: 'NO', contactado: 'PENDIENTE', fecha_cita: null };
+        const updateObj = {
+            agendo: 'NO',
+            contactado: client.es_rezagado ? 'DEMORADO' : 'PENDIENTE',
+            fecha_cita: null
+        };
         await updateDoc(doc(db, "clientes", client.firebaseId), updateObj); 
         Object.assign(client, updateObj);
         renderTable(); 
@@ -1005,21 +1135,69 @@ window.returnProactivoToReactivo = async function(realIndex) {
 
 window.moveToDemorados = async function(realIndex) {
     const client = database[realIndex];
-    if(confirm(`¿Estás seguro de mover a ${client.cliente} a REZAGADOS?\n\nAl hacer esto, el cliente desaparecerá del mes donde lo estás viendo y será transferido automáticamente al mes actual en curso para que las operadoras le den seguimiento.`)) {
+    if(confirm(`¿Mover a ${client.cliente} a REZAGADOS?\n\nSe transferirá al mes actual con ciclo de 3 contactos (+7, +15 y +25 días).`)) {
         const today = new Date();
         const currentMonthStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
         uploadStatus.textContent = "Transfiriendo cliente a Rezagados... ⏳";
         try {
-            const updateObj = { contactado: 'DEMORADO', mes_anio: currentMonthStr };
+            const updateObj = {
+                contactado: 'DEMORADO',
+                es_rezagado: true,
+                mes_anio: currentMonthStr,
+                paso_actual: 0,
+                agendo: 'NO',
+                fecha_cita: null
+            };
             await updateDoc(doc(db, "clientes", client.firebaseId), updateObj); 
             Object.assign(client, updateObj);
             renderTable();
             uploadStatus.textContent = "";
-            alert(`✅ Cliente rescatado exitosamente.\n\nAhora lo encontrarás en la pestaña "Rezagados" del mes actual (${currentMonthStr}).`);
+            alert(`✅ Cliente pasado a Rezagados (${currentMonthStr}) con ciclo de 3 contactos.`);
         } catch (error) {
             console.error(error);
             alert("Error al transferir al cliente.");
         }
+    }
+};
+
+window.moveMonthToDemorados = async function(mesOrigen, mesDestino) {
+    const candidatos = database.filter(d => d.mes_anio === mesOrigen && esPendienteParaRezagado(d));
+    if (candidatos.length === 0) return alert("No hay clientes pendientes ni citados por pasar a Rezagados en ese mes.");
+
+    const enActivos = candidatos.filter(d => d.tab_type === 'activos').length;
+    const enPrimer = candidatos.filter(d => d.tab_type === 'primer').length;
+    const eranCitados = candidatos.filter(d => d.agendo === 'SI').length;
+
+    if (!confirm(`⚡ PASE MASIVO A REZAGADOS\n\nSe moverán ${candidatos.length} clientes sin asistir de ${formatMesCorto(mesOrigen)} hacia ${formatMesCorto(mesDestino)}:\n• Base Activos: ${enActivos}\n• Primer Servicio: ${enPrimer}\n• (Incluye ${eranCitados} Citados Pendientes)\n\nTodos iniciarán su ciclo de 3 contactos (+7, +15 y +25 días) y se integrarán al MODO ALL con prioridad.\n\n¿Deseas continuar?`)) {
+        return;
+    }
+
+    uploadStatus.textContent = `Pasando ${candidatos.length} clientes a Rezagados... ⏳`;
+    try {
+        const updateData = {
+            contactado: 'DEMORADO',
+            es_rezagado: true,
+            mes_anio: mesDestino,
+            paso_actual: 0,
+            agendo: 'NO',
+            fecha_cita: null
+        };
+        const ops = candidatos
+            .filter(c => c.firebaseId)
+            .map(c => ({ id: c.firebaseId, data: updateData }));
+
+        await commitBatchInChunks(ops);
+
+        // Actualización directa en RAM (0 lecturas a Firebase)
+        candidatos.forEach(c => Object.assign(c, updateData));
+        renderTable();
+        uploadStatus.textContent = `✅ ${ops.length} clientes pasados a Rezagados.`;
+        setTimeout(() => uploadStatus.textContent = "", 4000);
+        alert(`✅ ¡Pase masivo completado!\n\n${ops.length} clientes de ${formatMesCorto(mesOrigen)} ya están en Rezagados (${formatMesCorto(mesDestino)}) e integrados al MODO ALL.`);
+    } catch (error) {
+        console.error(error);
+        uploadStatus.textContent = "Error en el pase masivo a Rezagados.";
+        alert("⚠️ Ocurrió un error al pasar los clientes a Rezagados.");
     }
 };
 //#endregion

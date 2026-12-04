@@ -1,6 +1,6 @@
 // =====================================================================
 // ARCHIVO: /js/ui/pipelineManager.js
-// OBJETIVO: Gestión Visual del Embudo (Timeline, Citas y Pausas) - Cero Lecturas Extra
+// OBJETIVO: Gestión Visual del Embudo (Normal 6 pasos / Rezagados 3 pasos)
 // =====================================================================
 import { db, doc, updateDoc } from '../config/firebaseConfig.js';
 import { registrarAuditoriaSilenciosa } from '../logic/auditoriaLogic.js?v=2.9';
@@ -14,6 +14,17 @@ export const TIMELINE_STEPS = [
     { name: "Aviso (3D)", action: "Aviso Urgente (3 días antes)" },
     { name: "Día Cero", action: "Día del Servicio" }
 ];
+
+export const TIMELINE_STEPS_REZAGADOS = [
+    { name: "Seg 1 (+7D)", action: "1er Contacto Rezagado (+7 días)" },
+    { name: "Seg 2 (+15D)", action: "2do Contacto Rezagado (+15 días)" },
+    { name: "Último (+25D)", action: "3er Contacto Rezagado (+25 días)" },
+    { name: "Cierre", action: "Estado Final" }
+];
+
+function getStepsForClient(client) {
+    return client && (client.es_rezagado || client.contactado === 'DEMORADO') ? TIMELINE_STEPS_REZAGADOS : TIMELINE_STEPS;
+}
 
 let editingIndex = null;
 let activeDatabase = [];
@@ -44,7 +55,7 @@ export function initPipelineManager(dbRef, syncFn, renderFn) {
             await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
             Object.assign(client, updateObj);
             document.getElementById('proactivo-modal').classList.add('hidden');
-            renderCallback(); // Actualiza en RAM sin gastar lecturas de Firebase
+            renderCallback();
         });
     }
 
@@ -56,7 +67,7 @@ export function initPipelineManager(dbRef, syncFn, renderFn) {
             await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
             Object.assign(client, updateObj);
             document.getElementById('proactivo-modal').classList.add('hidden');
-            renderCallback(); // Actualiza en RAM sin gastar lecturas de Firebase
+            renderCallback();
         });
     }
 
@@ -78,10 +89,11 @@ window.jumpToStep = function (stepIndex) {
 window.openModal = function (index) {
     editingIndex = index;
     const d = activeDatabase[index];
+    const finalIdx = getStepsForClient(d).length - 1;
 
-    viewingStep = d.paso_actual || 0;
+    viewingStep = Math.min(d.paso_actual || 0, finalIdx);
     if (d.agendo === 'SI' || d.contactado === 'CITA_EFECTIVA' || d.contactado === 'PROACTIVO_CONFIRMADO' || d.contactado === 'PERDIDO') {
-        viewingStep = 6;
+        viewingStep = finalIdx;
     }
 
     document.getElementById('modal-client-name').textContent = d.cliente;
@@ -113,20 +125,22 @@ window.cambiarEstadoTimeline = function (nuevoEstado) {
 };
 
 window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
-    let actualStep = client.paso_actual || 0;
+    const steps = getStepsForClient(client);
+    const finalIdx = steps.length - 1;
+    let actualStep = Math.min(client.paso_actual || 0, finalIdx);
 
     let isFinished = (client.contactado === 'CITA_EFECTIVA' || client.contactado === 'PROACTIVO_CONFIRMADO' || client.contactado === 'PERDIDO');
-    if (client.agendo === 'SI' || isFinished) actualStep = 6;
+    if (client.agendo === 'SI' || isFinished) actualStep = finalIdx;
 
     const stepsContainer = document.getElementById('timeline-steps-container');
     let circlesHtml = '';
 
-    TIMELINE_STEPS.forEach((step, i) => {
+    steps.forEach((step, i) => {
         let circleClass = 'step-circle';
         if (i < actualStep) circleClass += ' completed';
         if (i === viewingStep) circleClass += ' active';
 
-        if (i === 6 && actualStep === 6) {
+        if (i === finalIdx && actualStep === finalIdx) {
             if (client.contactado === 'CITA_EFECTIVA' || client.contactado === 'PROACTIVO_CONFIRMADO') circleClass += ' success-end';
             else if (client.contactado === 'PERDIDO') circleClass += ' danger-end';
             else if (client.agendo === 'SI') circleClass += ' active';
@@ -138,14 +152,14 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
         </div>`;
     });
     stepsContainer.innerHTML = circlesHtml;
-    document.getElementById('timeline-fill').style.width = `${(actualStep / (TIMELINE_STEPS.length - 1)) * 100}%`;
+    document.getElementById('timeline-fill').style.width = `${(actualStep / finalIdx) * 100}%`;
 
     const title = document.getElementById('action-title');
     const desc = document.getElementById('action-desc');
     const buttons = document.getElementById('action-buttons');
 
-    if (viewingStep < 6) {
-        title.textContent = `Gestión: ${TIMELINE_STEPS[viewingStep].name}`;
+    if (viewingStep < finalIdx) {
+        title.textContent = `Gestión: ${steps[viewingStep].name}`;
         desc.textContent = "Registra la interacción con el cliente:";
 
         if (stateOverride === 'DEFAULT') {
@@ -185,7 +199,7 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
                 <button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>
             `;
         } else {
-            desc.textContent = client.contactado === 'PERDIDO' ? `Perdido por: ${client.motivo_pausa}` : "Servicio Completado.";
+            desc.textContent = client.contactado === 'PERDIDO' ? `Perdido por: ${client.motivo_pausa}` : "Ciclo de contactos completado.";
             buttons.innerHTML = `<button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>`;
         }
     }
@@ -197,6 +211,8 @@ window.procesarTimeline = async function (tipoAccion) {
     const client = activeDatabase[editingIndex];
     const selectedReason = document.getElementById('timeline-reason').value;
     const pasoPrevio = viewingStep;
+    const finalIdx = getStepsForClient(client).length - 1;
+    const esRezagado = Boolean(client.es_rezagado || client.contactado === 'DEMORADO');
 
     const now = new Date();
     const fechaLog = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -211,7 +227,7 @@ window.procesarTimeline = async function (tipoAccion) {
 
         updateObj.agendo = 'SI';
         updateObj.contactado = 'PENDIENTE';
-        updateObj.paso_actual = 6;
+        updateObj.paso_actual = finalIdx;
         updateObj.fecha_cita = citaStr;
         logMsg = `${fechaLog} | CITA AGENDADA (${citaStr.replace('T', ' ')}). Acción desde paso ${viewingStep + 1}.`;
         comentarioAuditoria = `Cita: ${citaStr}`;
@@ -222,7 +238,7 @@ window.procesarTimeline = async function (tipoAccion) {
 
         updateObj.contactado = 'PERDIDO';
         updateObj.agendo = 'NO';
-        updateObj.paso_actual = 6;
+        updateObj.paso_actual = finalIdx;
         updateObj.motivo_pausa = motivo;
         logMsg = `${fechaLog} | CLIENTE PERDIDO: ${motivo}.`;
         comentarioAuditoria = motivo;
@@ -231,9 +247,9 @@ window.procesarTimeline = async function (tipoAccion) {
         if (!selectedReason) return alert("Selecciona un motivo del listado superior.");
         let nextStep = viewingStep + 1;
 
-        if (client.agendo === 'SI' || client.contactado === 'PERDIDO' || client.paso_actual >= 6) {
+        if (client.agendo === 'SI' || client.contactado === 'PERDIDO' || client.paso_actual >= finalIdx) {
             updateObj.agendo = 'NO';
-            updateObj.contactado = 'PENDIENTE';
+            updateObj.contactado = esRezagado ? 'DEMORADO' : 'PENDIENTE';
             updateObj.motivo_pausa = '';
         }
 
@@ -250,7 +266,6 @@ window.procesarTimeline = async function (tipoAccion) {
 
     await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
 
-    // Registro silencioso en auditoria_citas/{YYYY-MM-DD} (no bloquea la interfaz)
     registrarAuditoriaSilenciosa({
         client,
         tipoAccion,
@@ -258,9 +273,8 @@ window.procesarTimeline = async function (tipoAccion) {
         comentario: comentarioAuditoria
     });
 
-    // Actualización directa en RAM: 0 lecturas a Firebase
     Object.assign(client, updateObj);
-    viewingStep = client.paso_actual || 0;
+    viewingStep = Math.min(client.paso_actual || 0, finalIdx);
     renderTimelineUI(client);
     renderModalHistory(client);
     renderCallback();
