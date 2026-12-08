@@ -340,7 +340,7 @@ export async function markEffectiveAppointments(fileFacturas, fileAsesores, curr
 }
 //#endregion
 
-//#region SECCIÓN 5: CONFIRMA PREPIKING (Opción 6 - Cruce VIN en Activos y Primer Servicio)
+//#region SECCIÓN 5: CONFIRMA PREPIKING (Opción 6 - Cruce VIN en Activos, Primer Servicio y Rezagados)
 export async function confirmPrepikingAppointments(file, allDatabase) {
     return new Promise(async (resolve, reject) => {
         try {
@@ -383,7 +383,7 @@ export async function confirmPrepikingAppointments(file, allDatabase) {
             const updates = [];
 
             allDatabase.forEach((client) => {
-                // Solo busca en Base Activos y Primer Servicio
+                // Solo busca en Base Activos y Primer Servicio (incluye Rezagados que provienen de esas bases)
                 if (client.tab_type !== 'activos' && client.tab_type !== 'primer') return;
 
                 // Solo toma clientes que aún NO tienen cita ni están cerrados
@@ -403,6 +403,7 @@ export async function confirmPrepikingAppointments(file, allDatabase) {
                 if (citaInfo && client.firebaseId) {
                     const logMsg = `${fechaLog} | CITA CONFIRMADA POR PREPIKING (${citaInfo.fechaPrint}).`;
                     const nuevasLlamadas = [...(client.llamadas || []), logMsg];
+                    const esRezagado = Boolean(client.es_rezagado || client.contactado === 'DEMORADO');
 
                     updates.push({
                         client,
@@ -410,7 +411,7 @@ export async function confirmPrepikingAppointments(file, allDatabase) {
                         data: {
                             agendo: 'SI',
                             contactado: 'PENDIENTE',
-                            paso_actual: 6,
+                            paso_actual: esRezagado ? 3 : 6,
                             fecha_cita: citaInfo.fechaISO,
                             llamadas: nuevasLlamadas
                         }

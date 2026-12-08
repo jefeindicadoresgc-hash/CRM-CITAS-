@@ -795,3 +795,191 @@ body, #main-screen, .modern-bg {
 
 .step-label { position: absolute; top: 42px; font-size: 10px; text-align: center; width: 70px; left: 50%; transform: translateX(-50%); color: var(--am-muted); font-weight: 600; line-height: 1.1; }
 /* #endregion */
+
+/* #region SECCIÓN 11: LAYOUT IZQUIERDA + PANEL OBJETIVO DE HOY */
+.workspace-layout {
+    display: flex;
+    align-items: flex-start;
+    gap: 20px;
+    max-width: 1680px;
+    margin: 24px auto;
+    padding: 0 24px;
+}
+
+.workspace-layout .dashboard-container {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+}
+
+.daily-goal-sidebar {
+    width: 310px;
+    flex-shrink: 0;
+    position: sticky;
+    top: 86px;
+    padding: 20px !important;
+    margin-bottom: 0 !important;
+    max-height: calc(100vh - 106px);
+    display: flex;
+    flex-direction: column;
+}
+
+.daily-goal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--am-border);
+    margin-bottom: 10px;
+}
+
+.daily-goal-eyebrow {
+    display: block;
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: var(--am-muted);
+}
+
+.daily-goal-title {
+    font-family: var(--font-serif);
+    font-size: 20px;
+    font-weight: 500;
+    color: var(--am-ink);
+    margin: 2px 0 0 0;
+}
+
+.daily-goal-badge {
+    min-width: 34px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: var(--am-ink);
+    color: #f7f5f0;
+    font-family: var(--font-serif);
+    font-size: 18px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.daily-goal-sub {
+    font-size: 11px;
+    color: var(--am-muted);
+    margin-bottom: 12px;
+    line-height: 1.4;
+}
+
+.daily-goal-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-right: 4px;
+}
+
+.daily-goal-item {
+    background: rgba(255, 254, 251, 0.85);
+    border: 1px solid var(--am-border);
+    border-radius: 12px;
+    padding: 11px 12px;
+    cursor: pointer;
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    text-align: left;
+}
+
+.daily-goal-item:hover {
+    transform: translateY(-2px);
+    border-color: var(--am-ink);
+    box-shadow: 0 6px 14px rgba(35, 31, 28, 0.08);
+    background: #ffffff;
+}
+
+.daily-goal-item.is-priority {
+    border-color: rgba(114, 34, 39, 0.35);
+    background: rgba(114, 34, 39, 0.04);
+}
+
+.daily-goal-item.is-priority:hover {
+    border-color: #722227;
+    background: rgba(114, 34, 39, 0.08);
+}
+
+.dg-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+}
+
+.dg-tag {
+    font-size: 9px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    letter-spacing: 0.4px;
+    background: rgba(35, 31, 28, 0.08);
+    color: var(--am-ink);
+}
+
+.dg-tag.priority {
+    background: rgba(114, 34, 39, 0.14);
+    color: #722227;
+}
+
+.dg-step {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--am-muted);
+}
+
+.dg-name {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--am-ink);
+    margin-bottom: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.daily-goal-item.is-priority .dg-name {
+    color: #722227;
+}
+
+.dg-meta {
+    font-size: 11px;
+    color: var(--am-muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.daily-goal-empty {
+    text-align: center;
+    padding: 28px 12px;
+    color: #547a53;
+    font-size: 12px;
+    font-weight: 600;
+    background: rgba(84, 122, 83, 0.07);
+    border: 1px dashed rgba(84, 122, 83, 0.35);
+    border-radius: 12px;
+}
+
+@media (max-width: 1180px) {
+    .workspace-layout {
+        flex-direction: column;
+    }
+    .daily-goal-sidebar {
+        width: 100%;
+        position: static;
+        max-height: 420px;
+    }
+}
+/* #endregion */

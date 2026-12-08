@@ -105,6 +105,7 @@
             </div>
         </nav>
 
+        <div class="workspace-layout">
         <main class="dashboard-container">
             <!-- 3.2 Pestañas Principales (Papelera exclusiva de Admin) -->
             <div class="tabs-container">
@@ -288,6 +289,20 @@
                 </div>
             </div>
         </main>
+
+        <!-- PANEL LATERAL DERECHO: OBJETIVO DE HOY -->
+        <aside id="daily-goal-panel" class="glass-card daily-goal-sidebar">
+            <div class="daily-goal-header">
+                <div>
+                    <span class="daily-goal-eyebrow">META DIARIA</span>
+                    <h3 class="daily-goal-title">Objetivo de Hoy</h3>
+                </div>
+                <span id="daily-goal-count" class="daily-goal-badge">0</span>
+            </div>
+            <p class="daily-goal-sub">Clientes con contacto programado para hoy. Clic para gestionar.</p>
+            <div id="daily-goal-list" class="daily-goal-list"></div>
+        </aside>
+        </div>
     </div>
     <!-- #endregion -->
 

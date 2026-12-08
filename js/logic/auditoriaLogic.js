@@ -54,15 +54,19 @@ function calcularFechaContactoEsperada(client, pasoEvaluado) {
         const diasSumar = [7, 15, 25];
         const daysToAdd = (pasoEvaluado >= 0 && pasoEvaluado < diasSumar.length) ? diasSumar[pasoEvaluado] : 25;
         targetDate.setDate(targetDate.getDate() + daysToAdd);
-        targetDate.setHours(0, 0, 0, 0);
-        return targetDate;
+    } else {
+        let diasRestar = [45, 30, 21, 15, 11, 3, 0];
+        if (client.tab_type === 'inactivos') diasRestar = [15, 0];
+
+        const daysToSub = (pasoEvaluado >= 0 && pasoEvaluado < diasRestar.length) ? diasRestar[pasoEvaluado] : 0;
+        targetDate.setDate(targetDate.getDate() - daysToSub);
     }
 
-    let diasRestar = [45, 30, 21, 15, 11, 3, 0];
-    if (client.tab_type === 'inactivos') diasRestar = [15, 0];
+    // Si el contacto cae en domingo (0), se recorre automáticamente al lunes (+1 día)
+    if (targetDate.getDay() === 0) {
+        targetDate.setDate(targetDate.getDate() + 1);
+    }
 
-    const daysToSub = (pasoEvaluado >= 0 && pasoEvaluado < diasRestar.length) ? diasRestar[pasoEvaluado] : 0;
-    targetDate.setDate(targetDate.getDate() - daysToSub);
     targetDate.setHours(0, 0, 0, 0);
     return targetDate;
 }
