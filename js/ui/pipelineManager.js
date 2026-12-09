@@ -4,6 +4,7 @@
 // =====================================================================
 import { db, doc, updateDoc } from '../config/firebaseConfig.js';
 import { registrarAuditoriaSilenciosa } from '../logic/auditoriaLogic.js?v=2.9';
+import { adminMode } from '../auth/accessController.js?v=2.9';
 
 export const TIMELINE_STEPS = [
     { name: "Inv. (45D)", action: "Invitación Inicial (45 días antes)" },
@@ -24,6 +25,43 @@ export const TIMELINE_STEPS_REZAGADOS = [
 
 function getStepsForClient(client) {
     return client && (client.es_rezagado || client.contactado === 'DEMORADO') ? TIMELINE_STEPS_REZAGADOS : TIMELINE_STEPS;
+}
+
+function getFechaContactoPaso(client, step) {
+    if (!client || !client.proximo_servicio || client.proximo_servicio === "Sin Fecha") return null;
+    const p = String(client.proximo_servicio).split('/');
+    if (p.length !== 3) return null;
+    const targetDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
+
+    if (client.es_rezagado || client.contactado === 'DEMORADO') {
+        const diasSumar = [7, 15, 25];
+        const daysToAdd = (step >= 0 && step < diasSumar.length) ? diasSumar[step] : 25;
+        targetDate.setDate(targetDate.getDate() + daysToAdd);
+    } else {
+        let diasRestar = [45, 30, 21, 15, 11, 3, 0];
+        if (client.tab_type === 'inactivos') diasRestar = [15, 0];
+        const daysToSub = (step >= 0 && step < diasRestar.length) ? diasRestar[step] : 0;
+        targetDate.setDate(targetDate.getDate() - daysToSub);
+    }
+
+    if (targetDate.getDay() === 0) targetDate.setDate(targetDate.getDate() + 1);
+    targetDate.setHours(0, 0, 0, 0);
+    return targetDate;
+}
+
+function estaPasoBloqueado(client, step) {
+    if (adminMode) return { bloqueado: false, fechaTxt: '' };
+    const fechaPaso = getFechaContactoPaso(client, step);
+    if (!fechaPaso) return { bloqueado: false, fechaTxt: '' };
+
+    const hoy = new Date();
+    hoy.setHours(0, 0, 0, 0);
+    if (fechaPaso > hoy) {
+        const dd = String(fechaPaso.getDate()).padStart(2, '0');
+        const mm = String(fechaPaso.getMonth() + 1).padStart(2, '0');
+        return { bloqueado: true, fechaTxt: `${dd}/${mm}/${fechaPaso.getFullYear()}` };
+    }
+    return { bloqueado: false, fechaTxt: '' };
 }
 
 let editingIndex = null;
@@ -82,8 +120,16 @@ export function initPipelineManager(dbRef, syncFn, renderFn) {
 
 //#region SECCIÓN 2: LÓGICA DE INTERFAZ Y MÁQUINA DE ESTADOS
 window.jumpToStep = function (stepIndex) {
+    const client = activeDatabase[editingIndex];
+    const finalIdx = getStepsForClient(client).length - 1;
+    const actualStep = Math.min(client.paso_actual || 0, finalIdx);
+
+    // Candado: si no es Admin, no puede brincar a pasos futuros en la barra
+    if (!adminMode && stepIndex > actualStep) {
+        return;
+    }
     viewingStep = stepIndex;
-    renderTimelineUI(activeDatabase[editingIndex]);
+    renderTimelineUI(client);
 };
 
 window.openModal = function (index) {
@@ -103,9 +149,13 @@ window.openModal = function (index) {
     document.getElementById('modal-tel').textContent = d.telefono || 'N/D';
     document.getElementById('modal-ult-servicio').textContent = d.ultimo_servicio || 'Por verificar';
 
+    // Corrección de importe: elimina comas y signos de pesos antes de convertir a número
     let importeFormat = 'No registrado';
-    if (d.importe && !isNaN(parseFloat(d.importe))) {
-        importeFormat = '$' + parseFloat(d.importe).toLocaleString('es-MX', { minimumFractionDigits: 2 });
+    if (d.importe !== undefined && d.importe !== null && String(d.importe).trim() !== '') {
+        const cleanNum = parseFloat(String(d.importe).replace(/[^0-9.-]/g, ''));
+        if (!isNaN(cleanNum)) {
+            importeFormat = '$' + cleanNum.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
     }
     document.getElementById('modal-importe').textContent = importeFormat;
 
@@ -146,7 +196,10 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
             else if (client.agendo === 'SI') circleClass += ' active';
         }
 
-        circlesHtml += `<div class="${circleClass}" style="cursor:pointer;" onclick="jumpToStep(${i})">
+        const canClick = adminMode || i <= actualStep;
+        const cursorStyle = canClick ? 'cursor:pointer;' : 'cursor:not-allowed; opacity:0.65;';
+
+        circlesHtml += `<div class="${circleClass}" style="${cursorStyle}" onclick="jumpToStep(${i})">
             ${i < actualStep ? '✓' : i + 1}
             <div class="step-label">${step.name}</div>
         </div>`;
@@ -160,18 +213,31 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
 
     if (viewingStep < finalIdx) {
         title.textContent = `Gestión: ${steps[viewingStep].name}`;
-        desc.textContent = "Registra la interacción con el cliente:";
+        const candado = estaPasoBloqueado(client, viewingStep);
 
         if (stateOverride === 'DEFAULT') {
             document.getElementById('pause-reason-container').classList.add('hidden');
             document.getElementById('cita-date-container').classList.add('hidden');
-            document.getElementById('timeline-reason').classList.remove('hidden');
-            buttons.innerHTML = `
-                <button class="btn-corp-primary" onclick="cambiarEstadoTimeline('AGENDANDO')">Agendar Cita</button>
-                <button class="btn-corp-outline" onclick="procesarTimeline('AVANZAR')">Guardar y Avanzar</button>
-                <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Marcar como Perdido</button>
-            `;
+
+            if (candado.bloqueado) {
+                desc.innerHTML = `<span style="color:#722227; font-weight:700;">🔒 Próximo contacto disponible el ${candado.fechaTxt}</span><br>Solo puedes agendar cita o marcar como perdido antes de esa fecha.`;
+                document.getElementById('timeline-reason').classList.add('hidden');
+                buttons.innerHTML = `
+                    <button class="btn-corp-primary" onclick="cambiarEstadoTimeline('AGENDANDO')">Agendar Cita</button>
+                    <button class="btn-corp-outline" disabled style="opacity:0.45; cursor:not-allowed;" title="Disponible el ${candado.fechaTxt}">🔒 Guardar y Avanzar</button>
+                    <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Marcar como Perdido</button>
+                `;
+            } else {
+                desc.textContent = "Registra la interacción con el cliente:";
+                document.getElementById('timeline-reason').classList.remove('hidden');
+                buttons.innerHTML = `
+                    <button class="btn-corp-primary" onclick="cambiarEstadoTimeline('AGENDANDO')">Agendar Cita</button>
+                    <button class="btn-corp-outline" onclick="procesarTimeline('AVANZAR')">Guardar y Avanzar</button>
+                    <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Marcar como Perdido</button>
+                `;
+            }
         } else if (stateOverride === 'AGENDANDO') {
+            desc.textContent = "Selecciona la fecha programada de la cita:";
             document.getElementById('timeline-reason').classList.add('hidden');
             document.getElementById('cita-date-container').classList.remove('hidden');
             buttons.innerHTML = `
@@ -179,6 +245,7 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
                 <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('DEFAULT')">Cancelar</button>
             `;
         } else if (stateOverride === 'PAUSANDO') {
+            desc.textContent = "Indica el motivo por el cual el cliente se marca como perdido:";
             document.getElementById('timeline-reason').classList.add('hidden');
             document.getElementById('pause-reason-container').classList.remove('hidden');
             buttons.innerHTML = `
@@ -244,6 +311,10 @@ window.procesarTimeline = async function (tipoAccion) {
         comentarioAuditoria = motivo;
     }
     else if (tipoAccion === 'AVANZAR') {
+        const candado = estaPasoBloqueado(client, viewingStep);
+        if (candado.bloqueado) {
+            return alert(`🔒 Este contacto corresponde al ${candado.fechaTxt}. No se puede adelantar.`);
+        }
         if (!selectedReason) return alert("Selecciona un motivo del listado superior.");
         let nextStep = viewingStep + 1;
 

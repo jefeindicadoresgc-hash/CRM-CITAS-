@@ -162,11 +162,12 @@ export async function enrichClientDataActivos(file, currentDatabase) {
                 const tel = String(row['Telefono'] || '').trim();
                 let mejorTelefono = cel || tel;
                 
-                const importeSIVA = String(row['Importe  S/iva '] || row['Importe S/iva'] || row['Importe'] || '').trim();
+                const rawImporte = String(row['Importe  S/iva '] || row['Importe S/iva'] || row['Importe'] || '').trim();
+                const cleanImporte = rawImporte.replace(/[^0-9.-]/g, '');
                 const auto = String(row['Auto'] || '').trim();
                 const vin = String(row['Serie'] || row['VIN'] || '').trim();
                 
-                mapaDetalles[orden] = { telefono: mejorTelefono, auto: auto, vin: vin, importe: importeSIVA };
+                mapaDetalles[orden] = { telefono: mejorTelefono, auto: auto, vin: vin, importe: cleanImporte };
             });
             
             let recordsToUpdate = [];

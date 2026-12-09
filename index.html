@@ -107,13 +107,14 @@
 
         <div class="workspace-layout">
         <main class="dashboard-container">
-            <!-- 3.2 Pestañas Principales (Papelera exclusiva de Admin) -->
+            <!-- 3.2 Pestañas Principales (KPIs y Papelera exclusivas de Admin) -->
             <div class="tabs-container">
                 <button class="tab-btn active" data-target="activos">Base Activos</button>
                 <button class="tab-btn" data-target="inactivos">Base Inactivos</button>
                 <button class="tab-btn" data-target="primer">Primer Servicio</button>
                 <button class="tab-btn" data-target="rezagados">Base Rezagados</button>
-                <button id="tab-papelera" class="tab-btn hidden" data-target="papelera" style="margin-left: auto;">Papelera</button>
+                <button id="tab-kpis" class="tab-btn hidden" data-target="kpis" style="margin-left: auto;">KPIs</button>
+                <button id="tab-papelera" class="tab-btn hidden" data-target="papelera">Papelera</button>
             </div>
     <!-- #endregion -->
 
@@ -239,6 +240,9 @@
             <!-- #endregion -->
 
             <!-- #region ETAPA 5: TARJETAS DE INDICADORES DIRECTIVOS (KPIs) -->
+            <!-- CONTENEDOR EXCLUSIVO: TABLERO DIRECTIVO DE KPIs (ADMIN 0520) -->
+            <div id="kpi-admin-section" class="glass-card hidden"></div>
+
             <div class="glass-card table-section">
                 <div id="stats-panel" style="display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 25px;">
                     <div class="stat-card"><strong>TOTAL ASIGNADOS:</strong> <span id="stat-total">0</span></div>

@@ -6,6 +6,7 @@ import { processMainBaseInactivos } from './logic/inactivosLogic.js?v=2.9';
 import { initAuth, adminMode } from './auth/accessController.js?v=2.9';
 import { initPipelineManager } from './ui/pipelineManager.js?v=2.9';
 import { registrarMetaDiariaSilenciosa } from './logic/auditoriaLogic.js?v=2.9';
+import { renderKpiAdminDashboard } from './ui/kpiAdminManager.js?v=2.9';
 //#endregion
 
 //#region SECCIÓN 2: ESTADO GLOBAL Y MEMORIA EN TIEMPO REAL
@@ -903,11 +904,14 @@ function renderTable() {
     const effectiveAdmin = adminMode && !isAllMode;
 
     const tabPapelera = document.getElementById('tab-papelera');
-    if (tabPapelera) {
-        if (effectiveAdmin) tabPapelera.classList.remove('hidden');
-        else tabPapelera.classList.add('hidden');
-    }
-    if (!effectiveAdmin && activeTab === 'papelera') {
+    const tabKpis = document.getElementById('tab-kpis');
+    const kpiSection = document.getElementById('kpi-admin-section');
+    const tableSection = document.querySelector('.table-section');
+
+    if (tabPapelera) tabPapelera.classList.toggle('hidden', !effectiveAdmin);
+    if (tabKpis) tabKpis.classList.toggle('hidden', !effectiveAdmin);
+
+    if (!effectiveAdmin && (activeTab === 'papelera' || activeTab === 'kpis')) {
         activeTab = 'activos';
         document.querySelectorAll('.tabs-container .tab-btn').forEach(b => b.classList.remove('active'));
         const activosBtn = document.querySelector('.tabs-container .tab-btn[data-target="activos"]');
@@ -916,6 +920,19 @@ function renderTable() {
         document.getElementById('stats-panel').classList.remove('hidden');
         document.getElementById('view-filters').classList.remove('hidden');
         document.getElementById('papelera-filters').classList.add('hidden');
+    }
+
+    // Vista exclusiva de KPIs Directivos (solo Admin)
+    if (effectiveAdmin && activeTab === 'kpis') {
+        document.getElementById('upload-panel').classList.add('hidden');
+        if (tableSection) tableSection.classList.add('hidden');
+        if (kpiSection) kpiSection.classList.remove('hidden');
+        renderKpiAdminDashboard(database, inputMesFiltro.value);
+        renderDailyGoalSidebar();
+        return;
+    } else {
+        if (kpiSection) kpiSection.classList.add('hidden');
+        if (tableSection) tableSection.classList.remove('hidden');
     }
 
     const btnFilterProactivos = document.getElementById('filter-proactivos');
