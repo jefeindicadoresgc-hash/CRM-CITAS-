@@ -341,40 +341,64 @@ export async function markEffectiveAppointments(fileFacturas, fileAsesores, curr
 }
 //#endregion
 
-//#region SECCIÓN 5: CONFIRMA PREPIKING (Opción 6 - Cruce VIN en Activos, Primer Servicio y Rezagados)
+//#region SECCIÓN 5: CONFIRMA PREPIKING (Opción 6 - Solo MO DE MANTENIMIENTO + Auto-Reprogramación *)
 export async function confirmPrepikingAppointments(file, allDatabase) {
     return new Promise(async (resolve, reject) => {
         try {
             const data = await readFileAsArrayBuffer(file);
             const workbook = XLSX.read(data, { type: 'array' });
             const sheet = workbook.Sheets[workbook.SheetNames[0]];
-            // Lectura por posición de columna (A=0, B=1 ... H=7 ... L=11)
+            // Lectura por posición de columna (A=0, B=1 ... F=5 ... H=7 ... L=11)
             const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: "" });
 
             const mapVinToCita = new Map();
+            let currentCita = null;
 
             rows.forEach((row) => {
-                if (!Array.isArray(row) || row.length < 8) return;
+                if (!Array.isArray(row)) return;
 
                 const vin = String(row[7] || '').trim().toUpperCase();      // Columna H
                 const fechaRaw = String(row[1] || '').trim();               // Columna B
                 const estatus = String(row[11] || '').trim().toUpperCase(); // Columna L
+                const colF = String(row[5] || '').trim().toUpperCase();     // Columna F
 
-                // Validar VIN (17 caracteres) y descartar citas canceladas
-                if (vin.length !== 17 || estatus.includes('CANCEL')) return;
+                // 1. Si la fila trae un VIN de 17 caracteres, inicia un nuevo bloque de cita
+                if (vin.length === 17) {
+                    if (estatus.includes('CANCEL')) {
+                        currentCita = null;
+                        return;
+                    }
+                    const fechaObj = parseExcelDate(fechaRaw);
+                    if (!fechaObj) {
+                        currentCita = null;
+                        return;
+                    }
+                    const yyyy = fechaObj.getFullYear();
+                    const mm = String(fechaObj.getMonth() + 1).padStart(2, '0');
+                    const dd = String(fechaObj.getDate()).padStart(2, '0');
+                    currentCita = {
+                        vin,
+                        fechaObj,
+                        fechaISO: `${yyyy}-${mm}-${dd}`,
+                        fechaPrint: `${dd}/${mm}/${yyyy}`
+                    };
 
-                const fechaObj = parseExcelDate(fechaRaw);
-                if (!fechaObj) return;
+                    // Por si viniera MO DE MANTENIMIENTO en la misma fila
+                    if (colF.includes('MO DE MANTENIMIENTO')) {
+                        const prev = mapVinToCita.get(vin);
+                        if (!prev || currentCita.fechaObj >= prev.fechaObj) {
+                            mapVinToCita.set(vin, { ...currentCita });
+                        }
+                    }
+                    return;
+                }
 
-                const yyyy = fechaObj.getFullYear();
-                const mm = String(fechaObj.getMonth() + 1).padStart(2, '0');
-                const dd = String(fechaObj.getDate()).padStart(2, '0');
-                const fechaISO = `${yyyy}-${mm}-${dd}`;
-                const fechaPrint = `${dd}/${mm}/${yyyy}`;
-
-                const prev = mapVinToCita.get(vin);
-                if (!prev || fechaObj >= prev.fechaObj) {
-                    mapVinToCita.set(vin, { fechaObj, fechaISO, fechaPrint });
+                // 2. Filas de detalle debajo de la cita: validar Columna F = MO DE MANTENIMIENTO
+                if (currentCita && colF.includes('MO DE MANTENIMIENTO')) {
+                    const prev = mapVinToCita.get(currentCita.vin);
+                    if (!prev || currentCita.fechaObj >= prev.fechaObj) {
+                        mapVinToCita.set(currentCita.vin, { ...currentCita });
+                    }
                 }
             });
 
@@ -384,12 +408,11 @@ export async function confirmPrepikingAppointments(file, allDatabase) {
             const updates = [];
 
             allDatabase.forEach((client) => {
-                // Solo busca en Base Activos y Primer Servicio (incluye Rezagados que provienen de esas bases)
-                if (client.tab_type !== 'activos' && client.tab_type !== 'primer') return;
+                // Busca en Activos, Primer Servicio, Rezagados e Inactivos
+                if (client.tab_type !== 'activos' && client.tab_type !== 'primer' && client.tab_type !== 'inactivos') return;
 
-                // Solo toma clientes que aún NO tienen cita ni están cerrados
+                // Descarta clientes ya cerrados
                 if (
-                    client.agendo === 'SI' ||
                     client.contactado === 'CITA_EFECTIVA' ||
                     client.contactado === 'PROACTIVO' ||
                     client.contactado === 'PROACTIVO_CONFIRMADO' ||
@@ -400,20 +423,42 @@ export async function confirmPrepikingAppointments(file, allDatabase) {
 
                 const dbVin = String(client.vin || '').trim().toUpperCase();
                 const citaInfo = mapVinToCita.get(dbVin);
+                if (!citaInfo || !client.firebaseId) return;
 
-                if (citaInfo && client.firebaseId) {
+                const esRezagado = Boolean(client.es_rezagado || client.contactado === 'DEMORADO');
+                const finalStep = esRezagado ? 3 : (client.tab_type === 'inactivos' ? 8 : 6);
+
+                // CASO A: Cliente aún NO estaba citado -> Confirmar nueva cita
+                if (client.agendo !== 'SI') {
                     const logMsg = `${fechaLog} | CITA CONFIRMADA POR PREPIKING (${citaInfo.fechaPrint}).`;
                     const nuevasLlamadas = [...(client.llamadas || []), logMsg];
-                    const esRezagado = Boolean(client.es_rezagado || client.contactado === 'DEMORADO');
 
                     updates.push({
                         client,
                         firebaseId: client.firebaseId,
+                        esReprogramacion: false,
                         data: {
                             agendo: 'SI',
                             contactado: 'PENDIENTE',
-                            paso_actual: esRezagado ? 3 : 6,
+                            paso_actual: finalStep,
                             fecha_cita: citaInfo.fechaISO,
+                            llamadas: nuevasLlamadas
+                        }
+                    });
+                }
+                // CASO B: Cliente YA estaba citado pero trae una fecha distinta -> Reprogramación automática (*)
+                else if (client.fecha_cita && client.fecha_cita !== citaInfo.fechaISO) {
+                    const reprogCount = (client.reprogramaciones || 0) + 1;
+                    const logMsg = `${fechaLog} | CITA REPROGRAMADA POR PREPIKING (${citaInfo.fechaPrint}) [${'*'.repeat(reprogCount)}].`;
+                    const nuevasLlamadas = [...(client.llamadas || []), logMsg];
+
+                    updates.push({
+                        client,
+                        firebaseId: client.firebaseId,
+                        esReprogramacion: true,
+                        data: {
+                            fecha_cita: citaInfo.fechaISO,
+                            reprogramaciones: reprogCount,
                             llamadas: nuevasLlamadas
                         }
                     });

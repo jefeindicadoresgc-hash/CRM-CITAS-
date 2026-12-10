@@ -1,7 +1,8 @@
 // =====================================================================
 // ARCHIVO: /js/ui/pipelineManager.js
-// OBJETIVO: Gestión Visual del Embudo (Normal 6 pasos / Rezagados 3 pasos)
+// OBJETIVO: Gestión Visual del Embudo (Normal 6 / Rezagados 3 / Inactivos 8)
 // =====================================================================
+import { setDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 import { db, doc, updateDoc } from '../config/firebaseConfig.js';
 import { registrarAuditoriaSilenciosa } from '../logic/auditoriaLogic.js?v=2.9';
 import { adminMode } from '../auth/accessController.js?v=2.9';
@@ -23,23 +24,61 @@ export const TIMELINE_STEPS_REZAGADOS = [
     { name: "Cierre", action: "Estado Final" }
 ];
 
+export const TIMELINE_STEPS_INACTIVOS = [
+    { name: "C1 (+15D)", action: "1er Contacto Inactivo (+15 días)" },
+    { name: "C2 (+30D)", action: "2do Contacto Inactivo (+30 días)" },
+    { name: "C3 (+45D)", action: "3er Contacto Inactivo (+45 días)" },
+    { name: "C4 (+60D)", action: "4to Contacto Inactivo (+60 días)" },
+    { name: "C5 (+75D)", action: "5to Contacto Inactivo (+75 días)" },
+    { name: "C6 (+90D)", action: "6to Contacto Inactivo (+90 días)" },
+    { name: "C7 (+105D)", action: "7mo Contacto Inactivo (+105 días)" },
+    { name: "C8 (+120D)", action: "8vo Contacto Inactivo (+120 días)" },
+    { name: "Cierre", action: "Estado Final" }
+];
+
 function getStepsForClient(client) {
-    return client && (client.es_rezagado || client.contactado === 'DEMORADO') ? TIMELINE_STEPS_REZAGADOS : TIMELINE_STEPS;
+    if (!client) return TIMELINE_STEPS;
+    if (client.tab_type === 'inactivos') return TIMELINE_STEPS_INACTIVOS;
+    if (client.es_rezagado || client.contactado === 'DEMORADO') return TIMELINE_STEPS_REZAGADOS;
+    return TIMELINE_STEPS;
 }
 
 function getFechaContactoPaso(client, step) {
-    if (!client || !client.proximo_servicio || client.proximo_servicio === "Sin Fecha") return null;
+    if (!client) return null;
+
+    // 1. Base Inactivos: 8 contactos cada 15 días a partir de su ingreso a Inactivos
+    if (client.tab_type === 'inactivos') {
+        const diasSumar = [15, 30, 45, 60, 75, 90, 105, 120];
+        if (step < 0 || step >= diasSumar.length) return null;
+
+        let baseDate = null;
+        if (client.fecha_ingreso_inactivo && String(client.fecha_ingreso_inactivo).includes('-')) {
+            const [y, m, d] = String(client.fecha_ingreso_inactivo).split('-').map(Number);
+            baseDate = new Date(y, m - 1, d);
+        } else if (client.proximo_servicio && String(client.proximo_servicio).includes('/')) {
+            const p = String(client.proximo_servicio).split('/');
+            if (p.length === 3) baseDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
+        }
+        if (!baseDate || isNaN(baseDate.getTime())) return null;
+
+        baseDate.setDate(baseDate.getDate() + diasSumar[step]);
+        if (baseDate.getDay() === 0) baseDate.setDate(baseDate.getDate() + 1);
+        baseDate.setHours(0, 0, 0, 0);
+        return baseDate;
+    }
+
+    // 2. Activos, Primer Servicio y Rezagados
+    if (!client.proximo_servicio || client.proximo_servicio === "Sin Fecha") return null;
     const p = String(client.proximo_servicio).split('/');
     if (p.length !== 3) return null;
     const targetDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
 
     if (client.es_rezagado || client.contactado === 'DEMORADO') {
         const diasSumar = [7, 15, 25];
-        const daysToAdd = (step >= 0 && step < diasSumar.length) ? diasSumar[step] : 25;
-        targetDate.setDate(targetDate.getDate() + daysToAdd);
+        if (step < 0 || step >= diasSumar.length) return null;
+        targetDate.setDate(targetDate.getDate() + diasSumar[step]);
     } else {
-        let diasRestar = [45, 30, 21, 15, 11, 3, 0];
-        if (client.tab_type === 'inactivos') diasRestar = [15, 0];
+        const diasRestar = [45, 30, 21, 15, 11, 3, 0];
         const daysToSub = (step >= 0 && step < diasRestar.length) ? diasRestar[step] : 0;
         targetDate.setDate(targetDate.getDate() - daysToSub);
     }
@@ -199,9 +238,17 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
         const canClick = adminMode || i <= actualStep;
         const cursorStyle = canClick ? 'cursor:pointer;' : 'cursor:not-allowed; opacity:0.65;';
 
+        const fPaso = getFechaContactoPaso(client, i);
+        const fechaCorta = fPaso
+            ? `${String(fPaso.getDate()).padStart(2, '0')}/${String(fPaso.getMonth() + 1).padStart(2, '0')}`
+            : '';
+
         circlesHtml += `<div class="${circleClass}" style="${cursorStyle}" onclick="jumpToStep(${i})">
             ${i < actualStep ? '✓' : i + 1}
-            <div class="step-label">${step.name}</div>
+            <div class="step-label">
+                ${step.name}
+                ${fechaCorta ? `<br><span style="font-size:9px; font-weight:700; color:var(--am-ink); opacity:0.85;">${fechaCorta}</span>` : ''}
+            </div>
         </div>`;
     });
     stepsContainer.innerHTML = circlesHtml;
@@ -280,13 +327,17 @@ window.procesarTimeline = async function (tipoAccion) {
     const pasoPrevio = viewingStep;
     const finalIdx = getStepsForClient(client).length - 1;
     const esRezagado = Boolean(client.es_rezagado || client.contactado === 'DEMORADO');
+    const esInactivo = client.tab_type === 'inactivos';
 
     const now = new Date();
+    const fechaHoyISO = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const fechaLog = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
     let updateObj = {};
     let logMsg = "";
     let comentarioAuditoria = selectedReason;
+    let brincoAInactivo = false;
+    let brincoAPerdidoDefinitivo = false;
 
     if (tipoAccion === 'EXITO_CITA') {
         const citaStr = document.getElementById('cita-date').value;
@@ -324,8 +375,28 @@ window.procesarTimeline = async function (tipoAccion) {
             updateObj.motivo_pausa = '';
         }
 
-        updateObj.paso_actual = nextStep;
-        logMsg = `${fechaLog} | Paso ${viewingStep + 1}: ${selectedReason}`;
+        // SALTO AUTOMÁTICO 1: Rezagado cumple sus 3 pasos -> Pasa a Base Inactivos (8 contactos)
+        if (esRezagado && nextStep >= 3) {
+            brincoAInactivo = true;
+            updateObj.origen_inactivo = client.tab_type || 'activos';
+            updateObj.tab_type = 'inactivos';
+            updateObj.es_rezagado = false;
+            updateObj.contactado = 'PENDIENTE';
+            updateObj.agendo = 'NO';
+            updateObj.fecha_cita = null;
+            updateObj.paso_actual = 0;
+            updateObj.fecha_ingreso_inactivo = fechaHoyISO;
+            logMsg = `${fechaLog} | Paso 3 (Rezagado): ${selectedReason} → PASE AUTOMÁTICO A INACTIVOS (8 contactos).`;
+        }
+        // SALTO AUTOMÁTICO 2: Inactivo cumple sus 8 pasos -> Pasa a Perdidos Definitivos y se borra de clientes
+        else if (esInactivo && nextStep >= 8) {
+            brincoAPerdidoDefinitivo = true;
+            logMsg = `${fechaLog} | Paso 8 (Inactivo): ${selectedReason} → PERDIDO DEFINITIVO (Ciclo 4 meses agotado).`;
+        }
+        else {
+            updateObj.paso_actual = nextStep;
+            logMsg = `${fechaLog} | Paso ${viewingStep + 1}: ${selectedReason}`;
+        }
         document.getElementById('timeline-reason').value = "";
     }
 
@@ -334,6 +405,33 @@ window.procesarTimeline = async function (tipoAccion) {
 
     document.getElementById('action-desc').textContent = "Guardando en la nube...";
     document.getElementById('action-buttons').innerHTML = "";
+
+    if (brincoAPerdidoDefinitivo) {
+        const recordDefinitivo = {
+            ...client,
+            contactado: 'PERDIDO_DEFINITIVO',
+            agendo: 'NO',
+            paso_actual: 8,
+            llamadas: nuevasLlamadas,
+            fecha_perdido_definitivo: fechaHoyISO,
+            mes_perdido_definitivo: fechaHoyISO.slice(0, 7)
+        };
+        await setDoc(doc(db, "perdidos_definitivos", client.firebaseId), recordDefinitivo);
+        await deleteDoc(doc(db, "clientes", client.firebaseId));
+
+        registrarAuditoriaSilenciosa({
+            client,
+            tipoAccion: 'AVANZAR',
+            pasoPrevio,
+            comentario: `${comentarioAuditoria} [PERDIDO DEFINITIVO]`
+        });
+
+        activeDatabase.splice(editingIndex, 1);
+        document.getElementById('client-modal').classList.add('hidden');
+        renderCallback();
+        alert(`📦 ${client.cliente} completó sus 8 contactos en Inactivos.\n\nFue movido al historial de Perdidos Definitivos (visible en KPIs Admin) y retirado de la base activa.`);
+        return;
+    }
 
     await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
 
@@ -345,10 +443,15 @@ window.procesarTimeline = async function (tipoAccion) {
     });
 
     Object.assign(client, updateObj);
-    viewingStep = Math.min(client.paso_actual || 0, finalIdx);
+    const newFinalIdx = getStepsForClient(client).length - 1;
+    viewingStep = Math.min(client.paso_actual || 0, newFinalIdx);
     renderTimelineUI(client);
     renderModalHistory(client);
     renderCallback();
+
+    if (brincoAInactivo) {
+        alert(`🔄 ${client.cliente} completó sus 3 contactos en Rezagados.\n\nSe transfirió automáticamente a BASE INACTIVOS con ciclo de 8 contactos (cada 15 días).`);
+    }
 };
 //#endregion
 
