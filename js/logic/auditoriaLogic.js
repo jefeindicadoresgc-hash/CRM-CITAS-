@@ -43,21 +43,42 @@ function saveSessionState(state) {
 }
 
 function calcularFechaContactoEsperada(client, pasoEvaluado) {
+    if (!client) return null;
+
+    // 1. Base Inactivos: 8 contactos cada 15 días (+15 a +120) desde fecha_ingreso_inactivo
+    if (client.tab_type === 'inactivos') {
+        const diasSumar = [15, 30, 45, 60, 75, 90, 105, 120];
+        if (pasoEvaluado < 0 || pasoEvaluado >= diasSumar.length) return null;
+
+        let baseDate = null;
+        if (client.fecha_ingreso_inactivo && String(client.fecha_ingreso_inactivo).includes('-')) {
+            const [y, m, d] = String(client.fecha_ingreso_inactivo).split('-').map(Number);
+            baseDate = new Date(y, m - 1, d);
+        } else if (client.proximo_servicio && String(client.proximo_servicio).includes('/')) {
+            const p = String(client.proximo_servicio).split('/');
+            if (p.length === 3) baseDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
+        }
+        if (!baseDate || isNaN(baseDate.getTime())) return null;
+
+        baseDate.setDate(baseDate.getDate() + diasSumar[pasoEvaluado]);
+        if (baseDate.getDay() === 0) baseDate.setDate(baseDate.getDate() + 1);
+        baseDate.setHours(0, 0, 0, 0);
+        return baseDate;
+    }
+
+    // 2. Activos, Primer Servicio y Rezagados
     if (!client.proximo_servicio || client.proximo_servicio === "Sin Fecha") return null;
     const p = String(client.proximo_servicio).split('/');
     if (p.length !== 3) return null;
 
     const targetDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
 
-    // Regla Rezagados (DEMORADO): 3 contactos (+7, +15 y +25 días después de su fecha de servicio)
     if (client.es_rezagado || client.contactado === 'DEMORADO') {
         const diasSumar = [7, 15, 25];
         const daysToAdd = (pasoEvaluado >= 0 && pasoEvaluado < diasSumar.length) ? diasSumar[pasoEvaluado] : 25;
         targetDate.setDate(targetDate.getDate() + daysToAdd);
     } else {
-        let diasRestar = [45, 30, 21, 15, 11, 3, 0];
-        if (client.tab_type === 'inactivos') diasRestar = [15, 0];
-
+        const diasRestar = [45, 30, 21, 15, 11, 3, 0];
         const daysToSub = (pasoEvaluado >= 0 && pasoEvaluado < diasRestar.length) ? diasRestar[pasoEvaluado] : 0;
         targetDate.setDate(targetDate.getDate() - daysToSub);
     }
@@ -108,8 +129,9 @@ export async function registrarMetaDiariaSilenciosa(allDatabase) {
                 return;
             }
 
-            // Si es rezagado y ya completó sus 3 contactos, no cuenta para meta
+            // Si es rezagado (>=3) o inactivo (>=8), ya cerró su ciclo
             if ((client.es_rezagado || client.contactado === 'DEMORADO') && (client.paso_actual || 0) >= 3) return;
+            if (client.tab_type === 'inactivos' && (client.paso_actual || 0) >= 8) return;
 
             const fechaEsperada = calcularFechaContactoEsperada(client, client.paso_actual || 0);
             if (esMismoDia(fechaEsperada, hoyCero)) {

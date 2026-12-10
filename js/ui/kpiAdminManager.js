@@ -1,13 +1,14 @@
 // =====================================================================
 // ARCHIVO: /js/ui/kpiAdminManager.js
-// OBJETIVO: Tablero Directivo de KPIs (Solo Admin 0520)
-// OPTIMIZACIÓN: Lecturas bajo demanda con caché en RAM (0 lecturas extra al navegar)
+// OBJETIVO: Tablero Directivo de KPIs (Solo Admin 0520) + Impresión
+// OPTIMIZACIÓN: Lecturas bajo demanda con caché en RAM
 // =====================================================================
-import { doc, getDoc } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
+import { doc, getDoc, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
 import { db } from '../config/firebaseConfig.js';
 
 //#region SECCIÓN 1: ESTADO, CACHÉ EN RAM Y UTILIDADES DE FECHA
 const auditCache = new Map(); // Cachea auditoria_citas/{YYYY-MM-DD} en RAM
+let perdidosDefCache = null;  // Cachea perdidos_definitivos en RAM (1 lectura por sesión)
 let kpiViewMode = 'semana';   // 'semana' | 'mes'
 let weekOffset = 0;           // 0 = semana actual, -1 = anterior, etc.
 let dbRef = [];
@@ -33,17 +34,16 @@ function getDayNameES(iso) {
     return dias[date.getDay()];
 }
 
-// Devuelve las fechas Lunes a Sábado de la semana indicada por offset
 function getWeekDates(offset = 0) {
     const hoy = new Date();
     hoy.setHours(0, 0, 0, 0);
-    const day = hoy.getDay(); // 0=Dom, 1=Lun...
+    const day = hoy.getDay();
     const diffToMonday = day === 0 ? -6 : 1 - day;
     const monday = new Date(hoy);
     monday.setDate(hoy.getDate() + diffToMonday + (offset * 7));
 
     const dates = [];
-    for (let i = 0; i < 6; i++) { // Lunes (0) a Sábado (5)
+    for (let i = 0; i < 6; i++) {
         const d = new Date(monday);
         d.setDate(monday.getDate() + i);
         dates.push(toISODate(d));
@@ -51,7 +51,6 @@ function getWeekDates(offset = 0) {
     return dates;
 }
 
-// Devuelve las fechas Lunes a Sábado del mes seleccionado (hasta hoy si es el mes en curso)
 function getMonthWorkDates(mesAnio) {
     if (!mesAnio || !mesAnio.includes('-')) return [];
     const [y, m] = mesAnio.split('-').map(Number);
@@ -63,7 +62,7 @@ function getMonthWorkDates(mesAnio) {
     for (let day = 1; day <= lastDay; day++) {
         const d = new Date(y, m - 1, day);
         if (d > hoy) break;
-        if (d.getDay() !== 0) dates.push(toISODate(d)); // Excluye domingos
+        if (d.getDay() !== 0) dates.push(toISODate(d));
     }
     return dates;
 }
@@ -85,7 +84,7 @@ function calcularTiempoPromedioEventos(eventos) {
 
     let sumMs = 0;
     let countGaps = 0;
-    const MAX_GAP_MS = 45 * 60 * 1000; // 45 minutos
+    const MAX_GAP_MS = 45 * 60 * 1000;
 
     for (let i = 1; i < sorted.length; i++) {
         const diff = sorted[i].ts - sorted[i - 1].ts;
@@ -109,7 +108,6 @@ async function fetchAuditDays(isoDates) {
     const todayISO = toISODate(new Date());
     const toFetch = isoDates.filter(iso => {
         if (iso > todayISO) return false;
-        // El día de hoy siempre se refresca si se pide explícitamente; días pasados quedan en caché
         if (iso === todayISO) return true;
         return !auditCache.has(iso);
     });
@@ -131,6 +129,20 @@ async function fetchAuditDays(isoDates) {
         data: auditCache.get(iso) || null
     }));
 }
+
+async function fetchPerdidosDefinitivos() {
+    if (Array.isArray(perdidosDefCache)) return perdidosDefCache;
+    try {
+        const snap = await getDocs(collection(db, "perdidos_definitivos"));
+        perdidosDefCache = [];
+        snap.forEach(d => perdidosDefCache.push({ firebaseId: d.id, ...d.data() }));
+        perdidosDefCache.sort((a, b) => String(b.fecha_perdido_definitivo || '').localeCompare(String(a.fecha_perdido_definitivo || '')));
+    } catch (err) {
+        console.warn("No se pudo leer perdidos_definitivos:", err);
+        perdidosDefCache = [];
+    }
+    return perdidosDefCache;
+}
 //#endregion
 
 //#region SECCIÓN 3: RENDER PRINCIPAL DEL TABLERO DE KPIs
@@ -144,7 +156,10 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
     container.innerHTML = `<div style="text-align:center; padding:40px; color:var(--am-muted); font-weight:600;">Cargando indicadores directivos... ⏳</div>`;
 
     const fechas = kpiViewMode === 'semana' ? getWeekDates(weekOffset) : getMonthWorkDates(mesFiltro);
-    const auditRows = await fetchAuditDays(fechas);
+    const [auditRows, perdidosDefList] = await Promise.all([
+        fetchAuditDays(fechas),
+        fetchPerdidosDefinitivos()
+    ]);
 
     // 1. Consolidar métricas de actividad (auditoria_citas)
     let totalGestiones = 0;
@@ -203,14 +218,16 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
     const pctMetaGlobal = totalMeta > 0 ? Math.min(100, Math.round((totalContactadosMeta / totalMeta) * 100)) : 0;
     const tasaCitaGestiones = totalGestiones > 0 ? ((totalCitasPeriodo / totalGestiones) * 100).toFixed(1) : '0.0';
 
-    // 2. Consolidar métricas de cartera del mes seleccionado (0 lecturas, directo de RAM)
+    // 2. Consolidar métricas de cartera (0 lecturas, directo de RAM)
     const esRez = (d) => Boolean(d && (d.es_rezagado || d.contactado === 'DEMORADO'));
-    const delMes = database.filter(d => d && d.tab_type !== 'papelera' && d.mes_anio === mesFiltro);
+    const delMes = database.filter(d => d && d.tab_type !== 'papelera' && d.tab_type !== 'inactivos' && d.mes_anio === mesFiltro);
+    const inactivosActivos = database.filter(d => d && d.tab_type === 'inactivos');
 
     const grupos = {
         activos: delMes.filter(d => d.tab_type === 'activos' && !esRez(d)),
         primer: delMes.filter(d => d.tab_type === 'primer' && !esRez(d)),
-        rezagados: delMes.filter(d => esRez(d))
+        rezagados: delMes.filter(d => esRez(d)),
+        inactivos: inactivosActivos
     };
 
     const calcResumenBase = (arr) => {
@@ -230,9 +247,16 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
     const resActivos = calcResumenBase(grupos.activos);
     const resPrimer = calcResumenBase(grupos.primer);
     const resRezagados = calcResumenBase(grupos.rezagados);
+    const resInactivos = calcResumenBase(grupos.inactivos);
     const resTotal = calcResumenBase(delMes);
 
-    // 3. Radiografía de Perdidos (del mes seleccionado)
+    // 3. Flujo Autónomo y Reprogramaciones
+    const brincosRezagadosMes = database.filter(d => esRez(d) && (String(d.fecha_ingreso_rezagado || '').startsWith(mesFiltro) || d.mes_anio === mesFiltro)).length;
+    const brincosInactivosMes = inactivosActivos.filter(d => String(d.fecha_ingreso_inactivo || '').startsWith(mesFiltro)).length;
+    const perdidosDefMes = perdidosDefList.filter(d => String(d.mes_perdido_definitivo || '').startsWith(mesFiltro)).length;
+    const totalReprogramacionesMes = delMes.reduce((acc, d) => acc + (d.reprogramaciones || 0), 0);
+
+    // 4. Radiografía de Perdidos (del mes seleccionado)
     const perdidosMes = delMes.filter(d => d.contactado === 'PERDIDO');
     const motivosMap = {};
     perdidosMes.forEach(c => {
@@ -242,7 +266,7 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
     const motivosRanking = Object.entries(motivosMap).sort((a, b) => b[1] - a[1]);
     const pctPerdidaTotal = delMes.length > 0 ? ((perdidosMes.length / delMes.length) * 100).toFixed(1) : '0.0';
 
-    // 4. Cuello de botella: en qué paso están los pendientes del mes
+    // 5. Cuello de botella: en qué paso están los pendientes del mes
     const pasosCount = [0, 0, 0, 0, 0, 0];
     delMes.forEach(d => {
         if (d.agendo === 'SI' || d.contactado === 'CITA_EFECTIVA' || d.contactado === 'PROACTIVO' || d.contactado === 'PROACTIVO_CONFIRMADO' || d.contactado === 'PERDIDO') return;
@@ -257,7 +281,7 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
 
     const filasMostrar = kpiViewMode === 'semana' ? filasDiarias : filasDiarias.filter(f => f.activo).reverse();
 
-    // 5. Renderizado HTML
+    // 6. Renderizado HTML
     container.innerHTML = `
         <div class="kpi-toolbar">
             <div>
@@ -275,6 +299,7 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
                     <button type="button" id="kpi-curr-week" class="btn-corp-outline" ${weekOffset === 0 ? 'disabled style="opacity:0.5;"' : ''}>Hoy</button>
                     <button type="button" id="kpi-next-week" class="btn-corp-outline" ${weekOffset >= 0 ? 'disabled style="opacity:0.5;"' : ''}>Siguiente ›</button>
                 </div>` : ''}
+                <button type="button" id="kpi-btn-print" class="btn-corp-primary" style="padding:7px 14px !important;">🖨️ Imprimir Presentación</button>
             </div>
         </div>
 
@@ -309,6 +334,33 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
                 <span class="kpi-card-label">ALERTAS DE CALIDAD</span>
                 <div class="kpi-card-value" style="color:${totalAlertas > 0 ? '#722227' : '#547a53'};">${totalAlertas}</div>
                 <span class="kpi-card-sub">Ráfagas, repetitivos o doble toque</span>
+            </div>
+        </div>
+
+        <!-- FILA 1.5: FLUJO AUTÓNOMO Y FUGA DE CARTERA -->
+        <div class="kpi-panel-block">
+            <h4 class="kpi-block-title">Flujo Autónomo de Cartera (${mesFiltro})</h4>
+            <div class="kpi-auto-grid">
+                <div class="kpi-auto-item">
+                    <span class="kpi-card-label">BRINCARON A REZAGADOS</span>
+                    <strong style="color:#c98a1c;">${brincosRezagadosMes}</strong>
+                    <small>Sin cita tras 2 días de tolerancia</small>
+                </div>
+                <div class="kpi-auto-item">
+                    <span class="kpi-card-label">BRINCARON A INACTIVOS</span>
+                    <strong style="color:#231f1c;">${brincosInactivosMes} <span style="font-size:12px; font-weight:500;">(${inactivosActivos.length} activos)</span></strong>
+                    <small>Tras agotar 3 pasos en Rezagados</small>
+                </div>
+                <div class="kpi-auto-item">
+                    <span class="kpi-card-label">PERDIDOS DEFINITIVOS</span>
+                    <strong style="color:#722227;">${perdidosDefMes} <span style="font-size:12px; font-weight:500;">(${perdidosDefList.length} histórico)</span></strong>
+                    <small>Agotaron 8 contactos en Inactivos</small>
+                </div>
+                <div class="kpi-auto-item">
+                    <span class="kpi-card-label">REPROGRAMACIONES (*)</span>
+                    <strong style="color:#c98a1c;">${totalReprogramacionesMes}</strong>
+                    <small>Cambios de fecha detectados en Prepiking</small>
+                </div>
             </div>
         </div>
 
@@ -357,7 +409,7 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
             </div>
         </div>
 
-        <!-- FILA 3: EMBUDO POR BASE (ACTIVOS vs PRIMER SERVICIO vs REZAGADOS) -->
+        <!-- FILA 3: EMBUDO POR BASE -->
         <div class="kpi-panel-block">
             <h4 class="kpi-block-title">Embudo de Conversión por Base (${mesFiltro})</h4>
             <div class="table-responsive">
@@ -405,8 +457,18 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
                             <td><strong>${resRezagados.showRate}%</strong></td>
                             <td style="color:#722227;">${resRezagados.perdidos}</td>
                         </tr>
+                        <tr>
+                            <td><strong>Base Inactivos (Continua)</strong></td>
+                            <td>${resInactivos.total}</td>
+                            <td>${resInactivos.pendientes}</td>
+                            <td>${resInactivos.citadosTotales}</td>
+                            <td style="color:#547a53; font-weight:700;">${resInactivos.efectivas}</td>
+                            <td><strong>${resInactivos.tasaCita}%</strong></td>
+                            <td><strong>${resInactivos.showRate}%</strong></td>
+                            <td style="color:#722227;">${resInactivos.perdidos}</td>
+                        </tr>
                         <tr style="border-top:2px solid var(--am-ink); font-weight:700;">
-                            <td>TOTAL MES</td>
+                            <td>TOTAL MES (Sin Inactivos)</td>
                             <td>${resTotal.total}</td>
                             <td>${resTotal.pendientes}</td>
                             <td>${resTotal.citadosTotales}</td>
@@ -421,7 +483,7 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
         </div>
 
         <!-- FILA 4: RADIOGRAFÍA DE PERDIDOS + CUELLO DE BOTELLA -->
-        <div class="kpi-two-col">
+        <div class="kpi-two-col" style="margin-bottom:18px;">
             <div class="kpi-panel-block">
                 <h4 class="kpi-block-title">Motivos de Pérdida (${perdidosMes.length} clientes · ${pctPerdidaTotal}% de la base)</h4>
                 ${motivosRanking.length === 0
@@ -457,9 +519,48 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
                 }).join('')}
             </div>
         </div>
+
+        <!-- FILA 5: HISTORIAL DE PERDIDOS DEFINITIVOS (8 CONTACTOS AGOTADOS) -->
+        <div class="kpi-panel-block">
+            <h4 class="kpi-block-title">Archivo Histórico: Perdidos Definitivos (${perdidosDefList.length})</h4>
+            ${perdidosDefList.length === 0
+                ? `<p style="font-size:12px; color:var(--am-muted);">Aún no hay clientes que hayan completado los 8 contactos de Inactivos sin asistir.</p>`
+                : `<div class="table-responsive">
+                    <table class="corp-table">
+                        <thead>
+                            <tr>
+                                <th>FECHA BAJA</th>
+                                <th>CLIENTE</th>
+                                <th>VIN / VEHÍCULO</th>
+                                <th>TELÉFONO</th>
+                                <th>HISTORIAL COMPLETO</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${perdidosDefList.map(c => `
+                                <tr>
+                                    <td><strong>${c.fecha_perdido_definitivo || 'N/D'}</strong></td>
+                                    <td><strong>${c.cliente || 'Sin Nombre'}</strong></td>
+                                    <td style="font-size:11px;">${c.vin || 'N/D'}<br><span style="color:var(--am-muted);">${c.auto || ''} ${c.modelo_anio || ''}</span></td>
+                                    <td>${c.telefono || 'N/D'}</td>
+                                    <td>
+                                        <details class="kpi-def-details">
+                                            <summary>Ver ${(c.llamadas || []).length} registros</summary>
+                                            <div class="kpi-def-history">
+                                                ${(c.llamadas || []).slice().reverse().map(l => `<div>${l}</div>`).join('') || '<em>Sin historial</em>'}
+                                            </div>
+                                        </details>
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>`
+            }
+        </div>
     `;
 
-    // Listeners de navegación interna
+    // Listeners de navegación interna e impresión
     document.getElementById('kpi-btn-semana')?.addEventListener('click', () => {
         kpiViewMode = 'semana';
         renderKpiAdminDashboard(dbRef, currentMesFiltro);
@@ -481,6 +582,9 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
             weekOffset++;
             renderKpiAdminDashboard(dbRef, currentMesFiltro);
         }
+    });
+    document.getElementById('kpi-btn-print')?.addEventListener('click', () => {
+        window.print();
     });
 }
 //#endregion
