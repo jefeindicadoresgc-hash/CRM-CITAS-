@@ -758,6 +758,10 @@ if (btnPrepiking) {
 //#endregion
 
 //#region SECCIÓN 8: MOTOR DE MATEMÁTICA Y DIBUJO DE TABLA
+
+// =========================================================
+// 8.1 UTILIDADES DE FECHAS, REZAGADOS Y NIVELACIÓN
+// =========================================================
 function getMesAnteriorStr(mesAnio) {
     if (!mesAnio || !mesAnio.includes('-')) return '';
     const [y, m] = mesAnio.split('-').map(Number);
@@ -860,6 +864,19 @@ function buscarPasoNiveladoHoy(client, hoyTime) {
     return null;
 }
 
+function calculateNextContact(client) {
+    const targetDate = getContactDateForStep(client, client.paso_actual || 0);
+    if (!targetDate) return { dateObj: null, text: 'N/D', isOverdue: false };
+
+    const dd = String(targetDate.getDate()).padStart(2, '0');
+    const mm = String(targetDate.getMonth() + 1).padStart(2, '0');
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    return { dateObj: targetDate, text: `${dd}/${mm}/${targetDate.getFullYear()}`, isOverdue: targetDate <= today };
+}
+
+// =========================================================
+// 8.2 BOTONES DINÁMICOS DE ENCABEZADO (REZAGADOS, NIVELAR, VENTAS)
+// =========================================================
 function renderBulkRezagadosButton(effectiveAdmin, mesActual) {
     let btnBulk = document.getElementById('btn-bulk-rezagados');
     const titleEl = document.getElementById('table-title');
@@ -933,17 +950,50 @@ function renderNivelarCarteraButton(effectiveAdmin) {
     btnNivelar.onclick = () => window.nivelarCarteraAlDia();
 }
 
-function calculateNextContact(client) {
-    const targetDate = getContactDateForStep(client, client.paso_actual || 0);
-    if (!targetDate) return { dateObj: null, text: 'N/D', isOverdue: false };
+function renderExportPrimerVentasButton(mesActual) {
+    let btnExport = document.getElementById('btn-export-primer-ventas');
+    const titleEl = document.getElementById('table-title');
+    if (!titleEl) return;
 
-    const dd = String(targetDate.getDate()).padStart(2, '0');
-    const mm = String(targetDate.getMonth() + 1).padStart(2, '0');
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    return { dateObj: targetDate, text: `${dd}/${mm}/${targetDate.getFullYear()}`, isOverdue: targetDate <= today };
+    const debeMostrarse = !isAllMode && activeTab === 'primer' && currentFilter === 'reactivos';
+    if (!debeMostrarse) {
+        if (btnExport) btnExport.remove();
+        return;
+    }
+
+    const pendientes = database.filter(d =>
+        d.tab_type === 'primer' &&
+        d.mes_anio === mesActual &&
+        !esClienteRezagado(d) &&
+        d.agendo !== 'SI' &&
+        d.contactado !== 'CITA_EFECTIVA' &&
+        d.contactado !== 'PROACTIVO' &&
+        d.contactado !== 'PROACTIVO_CONFIRMADO' &&
+        d.contactado !== 'PERDIDO'
+    );
+
+    if (pendientes.length === 0) {
+        if (btnExport) btnExport.remove();
+        return;
+    }
+
+    if (!btnExport) {
+        btnExport = document.createElement('button');
+        btnExport.id = 'btn-export-primer-ventas';
+        btnExport.type = 'button';
+        btnExport.className = 'btn-corp-outline';
+        btnExport.style.cssText = 'color:#547a53; border-color:#547a53; font-size:11px; padding:5px 12px; margin-left:10px; font-weight:700; vertical-align:middle;';
+        const anchor = document.getElementById('btn-nivelar-cartera') || document.getElementById('btn-bulk-rezagados') || titleEl;
+        anchor.insertAdjacentElement('afterend', btnExport);
+    }
+
+    btnExport.textContent = `📊 Exportar Excel a Ventas (${pendientes.length})`;
+    btnExport.onclick = () => window.exportPrimerServicioVentas(mesActual);
 }
 
-// PANEL LATERAL DERECHO: OBJETIVO DE HOY SEPARADO POR BASE (0 LECTURAS EXTRA)
+// =========================================================
+// 8.3 PANEL LATERAL DERECHO: OBJETIVO DE HOY (SEPARADO POR BASE)
+// =========================================================
 function renderDailyGoalSidebar() {
     const listEl = document.getElementById('daily-goal-list');
     const countEl = document.getElementById('daily-goal-count');
@@ -1027,6 +1077,9 @@ function renderDailyGoalSidebar() {
         renderGroup('BASE INACTIVOS', grupos.inactivos, 'INACTIVO', 8, false);
 }
 
+// =========================================================
+// 8.4 MOTOR PRINCIPAL DE DIBUJO DE TABLA (RENDER TABLE)
+// =========================================================
 function renderTable() {
     const effectiveAdmin = adminMode && !isAllMode;
 
@@ -1126,6 +1179,7 @@ function renderTable() {
 
     renderBulkRezagadosButton(effectiveAdmin, mesActual);
     renderNivelarCarteraButton(effectiveAdmin);
+    renderExportPrimerVentasButton(mesActual);
 
     const badgeAll = document.getElementById('all-months-badge');
     if (isAllMode && badgeAll) {
@@ -1419,6 +1473,10 @@ function renderTable() {
 //#endregion
 
 //#region SECCIÓN 9: FUNCIONES GLOBALES Y RESCATE (CERO RE-DESCARGAS)
+
+// =========================================================
+// 9.1 PAPELERA Y RETORNO DE ESTATUS
+// =========================================================
 window.deleteClient = async function(realIndex) { 
     if(confirm("¿Enviar a papelera?")) { 
         const client = database[realIndex];
@@ -1462,6 +1520,9 @@ window.returnProactivoToReactivo = async function(realIndex) {
     }
 };
 
+// =========================================================
+// 9.2 TRANSFERENCIA INDIVIDUAL Y MASIVA A REZAGADOS
+// =========================================================
 window.moveToDemorados = async function(realIndex) {
     const client = database[realIndex];
     if(confirm(`¿Mover a ${client.cliente} a REZAGADOS?\n\nSe transferirá al mes actual con ciclo de 3 contactos (+7, +15 y +25 días).`)) {
@@ -1530,6 +1591,9 @@ window.moveMonthToDemorados = async function(mesOrigen, mesDestino) {
     }
 };
 
+// =========================================================
+// 9.3 NIVELACIÓN DE CARTERA AL DÍA (OPCIÓN B)
+// =========================================================
 window.nivelarCarteraAlDia = async function() {
     const hoy = new Date();
     hoy.setHours(0, 0, 0, 0);
@@ -1581,5 +1645,88 @@ window.nivelarCarteraAlDia = async function() {
         uploadStatus.textContent = "Error al nivelar cartera.";
         alert("⚠️ Ocurrió un error al nivelar la cartera.");
     }
+};
+
+// =========================================================
+// 9.4 EXPORTACIÓN A EXCEL PARA VENTAS (PRIMER SERVICIO)
+// =========================================================
+window.exportPrimerServicioVentas = function(mesActual) {
+    const pendientes = database.filter(d =>
+        d.tab_type === 'primer' &&
+        d.mes_anio === mesActual &&
+        !esClienteRezagado(d) &&
+        d.agendo !== 'SI' &&
+        d.contactado !== 'CITA_EFECTIVA' &&
+        d.contactado !== 'PROACTIVO' &&
+        d.contactado !== 'PROACTIVO_CONFIRMADO' &&
+        d.contactado !== 'PERDIDO'
+    );
+
+    if (pendientes.length === 0) {
+        return alert("No hay clientes pendientes de cita en Primer Servicio para este mes.");
+    }
+
+    // Ordenar por Vendedor (A-Z) y luego por Cliente (A-Z)
+    pendientes.sort((a, b) => {
+        const vA = String(a.vendedor || 'SIN VENDEDOR').trim().toUpperCase();
+        const vB = String(b.vendedor || 'SIN VENDEDOR').trim().toUpperCase();
+        const cmpV = vA.localeCompare(vB, 'es');
+        if (cmpV !== 0) return cmpV;
+        return String(a.cliente || '').localeCompare(String(b.cliente || ''), 'es');
+    });
+
+    const resumenMap = {};
+    const filasExcel = pendientes.map(d => {
+        const vend = String(d.vendedor || 'SIN VENDEDOR').trim();
+        resumenMap[vend] = (resumenMap[vend] || 0) + 1;
+
+        const nextCont = calculateNextContact(d);
+        const ultComentario = (Array.isArray(d.llamadas) && d.llamadas.length > 0)
+            ? d.llamadas[d.llamadas.length - 1]
+            : 'Sin gestiones registradas';
+
+        return {
+            "VENDEDOR": vend,
+            "MES": formatMesCorto(d.mes_anio),
+            "CLIENTE": d.cliente || 'Sin Nombre',
+            "TELÉFONO": d.telefono || 'Pendiente',
+            "VEHÍCULO": d.auto || 'N/D',
+            "AÑO": d.modelo_anio || 'N/D',
+            "VIN": d.vin || 'N/D',
+            "FECHA SERVICIO (6M)": d.proximo_servicio || 'Sin Fecha',
+            "PRÓXIMO CONTACTO": nextCont.text,
+            "ÚLTIMO COMENTARIO": ultComentario
+        };
+    });
+
+    // Hoja 2: Resumen por Vendedor
+    const resumenRows = Object.entries(resumenMap)
+        .sort((a, b) => b[1] - a[1])
+        .map(([vendedor, cantidad]) => ({
+            "VENDEDOR": vendedor,
+            "MES": formatMesCorto(mesActual),
+            "PENDIENTES DE CITA": cantidad
+        }));
+    resumenRows.push({
+        "VENDEDOR": "TOTAL GENERAL",
+        "MES": formatMesCorto(mesActual),
+        "PENDIENTES DE CITA": pendientes.length
+    });
+
+    const wb = XLSX.utils.book_new();
+
+    const wsDetalle = XLSX.utils.json_to_sheet(filasExcel);
+    wsDetalle['!cols'] = [
+        { wch: 26 }, { wch: 10 }, { wch: 30 }, { wch: 15 },
+        { wch: 18 }, { wch: 8 },  { wch: 20 }, { wch: 18 },
+        { wch: 18 }, { wch: 42 }
+    ];
+    XLSX.utils.book_append_sheet(wb, wsDetalle, "Pendientes_Por_Vendedor");
+
+    const wsResumen = XLSX.utils.json_to_sheet(resumenRows);
+    wsResumen['!cols'] = [{ wch: 28 }, { wch: 12 }, { wch: 20 }];
+    XLSX.utils.book_append_sheet(wb, wsResumen, "Resumen_Vendedores");
+
+    XLSX.writeFile(wb, `Primer_Servicio_Pendientes_Ventas_${mesActual}.xlsx`);
 };
 //#endregion
