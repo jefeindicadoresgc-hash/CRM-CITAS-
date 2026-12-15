@@ -16,7 +16,7 @@
     <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
     
     <!-- 1.4 Hoja de Estilos Principal -->
-    <link rel="stylesheet" href="css/style.css?v=2.9">
+    <link rel="stylesheet" href="css/style.css?v=3.2">
     <!-- #endregion -->
 </head>
 <body>
@@ -169,13 +169,19 @@
                         <div class="admin-card-top">
                             <span class="admin-step">03</span>
                             <h3>Separación de proactivo</h3>
-                            <p>Limpia cortesías y actualiza kilometrajes</p>
+                            <p>Limpia cortesías y actualiza kilometrajes (2 asesores)</p>
                         </div>
                         <div class="admin-card-actions">
-                            <label class="file-drop-btn" for="excel-asesores">
-                                <span class="file-label-text">+ Adjuntar Reportes</span>
+                            <label class="file-drop-btn" for="excel-asesor-1" data-default-label="+ 1. Reporte Asesor 1">
+                                <span class="file-label-text">+ 1. Reporte Asesor 1</span>
                             </label>
-                            <input type="file" id="excel-asesores" class="custom-file-input" accept=".xls,.xlsx" multiple>
+                            <input type="file" id="excel-asesor-1" class="custom-file-input" accept=".xls,.xlsx">
+
+                            <label class="file-drop-btn" for="excel-asesor-2" data-default-label="+ 2. Reporte Asesor 2">
+                                <span class="file-label-text">+ 2. Reporte Asesor 2</span>
+                            </label>
+                            <input type="file" id="excel-asesor-2" class="custom-file-input" accept=".xls,.xlsx">
+
                             <button id="btn-process-asesores" class="btn-corp-danger">Filtrar</button>
                         </div>
                     </div>
@@ -185,18 +191,23 @@
                         <div class="admin-card-top">
                             <span class="admin-step">04</span>
                             <h3>Citas Efectivas</h3>
-                            <p>Cruce Facturas y Asesores</p>
+                            <p>Cruza Facturas y 2 Asesores en todas las bases</p>
                         </div>
                         <div class="admin-card-actions">
-                            <label class="file-drop-btn" for="excel-facturas" title="Reporte Facturado (Con VIN)">
+                            <label class="file-drop-btn" for="excel-facturas" title="Reporte Facturado (Con VIN)" data-default-label="+ 1. Facturas (VIN)">
                                 <span class="file-label-text">+ 1. Facturas (VIN)</span>
                             </label>
                             <input type="file" id="excel-facturas" class="custom-file-input" accept=".xls,.xlsx">
 
-                            <label class="file-drop-btn" for="excel-efectivas" title="Reporte Asesores">
-                                <span class="file-label-text">+ 2. Asesores</span>
+                            <label class="file-drop-btn" for="excel-efectivas-1" title="Reporte Asesor 1" data-default-label="+ 2. Asesor 1">
+                                <span class="file-label-text">+ 2. Asesor 1</span>
                             </label>
-                            <input type="file" id="excel-efectivas" class="custom-file-input" accept=".xls,.xlsx">
+                            <input type="file" id="excel-efectivas-1" class="custom-file-input" accept=".xls,.xlsx">
+
+                            <label class="file-drop-btn" for="excel-efectivas-2" title="Reporte Asesor 2" data-default-label="+ 3. Asesor 2">
+                                <span class="file-label-text">+ 3. Asesor 2</span>
+                            </label>
+                            <input type="file" id="excel-efectivas-2" class="custom-file-input" accept=".xls,.xlsx">
 
                             <button id="btn-process-efectivas" class="btn-corp-primary">Confirmar</button>
                         </div>
@@ -244,8 +255,14 @@
             <div id="kpi-admin-section" class="glass-card hidden"></div>
 
             <div class="glass-card table-section">
-                <div id="stats-panel" style="display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 25px;">
-                    <div class="stat-card"><strong>TOTAL ASIGNADOS:</strong> <span id="stat-total">0</span></div>
+                <div id="stats-panel" class="stats-grid">
+                    <div class="stat-card" id="stat-card-total">
+                        <strong id="stat-total-label">ALCANCE DE META:</strong>
+                        <span id="stat-total">0%</span>
+                        <div id="stat-meta-bar-wrap" class="stat-meta-bar">
+                            <div id="stat-meta-bar-fill" class="stat-meta-bar-fill" style="width: 0%;"></div>
+                        </div>
+                    </div>
                     <div class="stat-card"><strong>PENDIENTES DE CITA:</strong> <span id="stat-reactivos">0</span></div>
                     <div class="stat-card"><strong>CITADOS PENDIENTES:</strong> <span id="stat-agendados">0</span></div>
                     <div class="stat-card"><strong>CITAS EFECTIVAS:</strong> <span id="stat-efectivas">0</span></div>
@@ -294,18 +311,32 @@
             </div>
         </main>
 
-        <!-- PANEL LATERAL DERECHO: OBJETIVO DE HOY -->
-        <aside id="daily-goal-panel" class="glass-card daily-goal-sidebar">
-            <div class="daily-goal-header">
-                <div>
-                    <span class="daily-goal-eyebrow">META DIARIA</span>
-                    <h3 class="daily-goal-title">Objetivo de Hoy</h3>
+        <!-- PANEL LATERAL DERECHO: OBJETIVO DE HOY + NO CONTACTADOS (AYER) -->
+        <div class="daily-goals-dock">
+            <aside id="daily-goal-panel" class="glass-card daily-goal-sidebar">
+                <div class="daily-goal-header">
+                    <div>
+                        <span class="daily-goal-eyebrow">META DIARIA</span>
+                        <h3 class="daily-goal-title">Objetivo de Hoy</h3>
+                    </div>
+                    <span id="daily-goal-count" class="daily-goal-badge">0</span>
                 </div>
-                <span id="daily-goal-count" class="daily-goal-badge">0</span>
-            </div>
-            <p class="daily-goal-sub">Clientes con contacto programado para hoy. Clic para gestionar.</p>
-            <div id="daily-goal-list" class="daily-goal-list"></div>
-        </aside>
+                <p class="daily-goal-sub">Clientes con contacto programado para hoy. Clic para gestionar.</p>
+                <div id="daily-goal-list" class="daily-goal-list"></div>
+            </aside>
+
+            <aside id="missed-goal-panel" class="glass-card daily-goal-sidebar missed-goal-sidebar">
+                <div class="daily-goal-header">
+                    <div>
+                        <span class="daily-goal-eyebrow missed-eyebrow">REZAGO DIARIO</span>
+                        <h3 class="daily-goal-title">No Contactados</h3>
+                    </div>
+                    <span id="missed-goal-count" class="daily-goal-badge missed-badge">0</span>
+                </div>
+                <p id="missed-goal-sub" class="daily-goal-sub">Pendientes del día hábil anterior sin contactar. Clic para gestionar.</p>
+                <div id="missed-goal-list" class="daily-goal-list"></div>
+            </aside>
+        </div>
         </div>
     </div>
     <!-- #endregion -->
@@ -319,18 +350,49 @@
             <h2>Gestión Estratégica</h2>
             <h3 id="modal-client-name"></h3>
             
-            <div id="modal-car-info" style="margin-bottom: 25px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div id="modal-car-info" style="margin-bottom: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                 <div><strong>Vehículo:</strong> <span id="modal-auto"></span> (<span id="modal-anio"></span>)</div>
                 <div><strong>VIN:</strong> <span id="modal-vin"></span></div>
                 <div><strong>Teléfono:</strong> <span id="modal-tel"></span></div>
                 <div><strong>Último Costo:</strong> <span id="modal-importe" style="font-weight: 700;"></span></div>
                 <div style="grid-column: span 2;"><strong>Servicio Anterior:</strong> <span id="modal-ult-servicio"></span></div>
             </div>
+
+            <!-- 7.1.5 Cotizador Automático de Paquetes (Todas las bases · 0 lecturas Firebase) -->
+            <div id="price-estimator-box" class="price-box">
+                <div class="price-box-top">
+                    <div>
+                        <span class="price-eyebrow">COTIZACIÓN ESTIMADA DE SERVICIO</span>
+                        <span id="price-km-hint" class="price-km-hint">Calculando siguiente servicio...</span>
+                    </div>
+                    <div class="price-controls">
+                        <select id="price-model-select" class="price-select" title="Versión / Modelo en catálogo"></select>
+                        <select id="price-km-select" class="price-select price-select-km" title="Kilometraje del próximo servicio"></select>
+                    </div>
+                </div>
+                <div id="price-packages-grid" class="price-packages-grid"></div>
+            </div>
             
             <!-- 7.2 Línea de Tiempo (7 Pasos) -->
             <div class="timeline-wrapper">
                 <div class="timeline-track"><div id="timeline-fill" class="timeline-track-fill" style="width: 0%;"></div></div>
                 <div class="timeline-steps" id="timeline-steps-container"></div>
+            </div>
+
+            <!-- 7.2.5 Speech WhatsApp Personalizado (Primer Servicio) -->
+            <div id="speech-whatsapp-box" class="speech-box hidden">
+                <div class="speech-box-header">
+                    <div>
+                        <span class="speech-eyebrow">SPEECH WHATSAPP · PRIMER SERVICIO</span>
+                        <strong id="speech-step-label" class="speech-step-label">1er Contacto · Invitación (45 días)</strong>
+                    </div>
+                    <button type="button" id="btn-speech-reset" class="speech-reset-btn" title="Restaurar texto sugerido">↺ Restablecer</button>
+                </div>
+                <textarea id="speech-textarea" class="speech-textarea" rows="7" spellcheck="true"></textarea>
+                <div class="speech-actions">
+                    <button type="button" id="btn-copy-speech" class="btn-corp-outline">📋 Copiar Speech</button>
+                    <button type="button" id="btn-send-whatsapp" class="btn-whatsapp">💬 Enviar por WhatsApp</button>
+                </div>
             </div>
 
             <!-- 7.3 Panel Dinámico de Acciones -->
@@ -424,6 +486,6 @@
     <!-- #endregion -->
 
     <!-- MAIN SCRIPT (CEREBRO) - CACHE BUSTER -->
-    <script type="module" src="./js/app.js?v=2.9"></script>
+    <script type="module" src="./js/app.js?v=3.3"></script>
 </body>
 </html>

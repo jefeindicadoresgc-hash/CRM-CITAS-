@@ -11,21 +11,56 @@ const readFileAsArrayBuffer = (file) => new Promise((resolve, reject) => {
 });
 
 function parseExcelDate(val) {
-    if (!val) return null;
+    if (val === null || val === undefined || val === "") return null;
+
+    if (val instanceof Date && !isNaN(val.getTime())) {
+        return new Date(val.getFullYear(), val.getMonth(), val.getDate());
+    }
+
+    // Caso 1: Número serial de Excel — en UTC para evitar desfase de día en UTC-6
+    if (typeof val === 'number' || (!isNaN(val) && String(val).trim() !== "" && !String(val).includes('/') && !String(val).includes('-'))) {
+        const serial = Number(val);
+        if (serial > 20000) {
+            const utc = new Date(Date.UTC(1899, 11, 30) + Math.round(serial) * 86400000);
+            return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+        }
+    }
+
     const str = String(val).trim();
     if (!str || str === "undefined") return null;
 
-    if (str.includes('/')) {
-        const p = str.split('/');
-        if (p.length === 3) {
-            const d = parseInt(p[0], 10);
-            const m = parseInt(p[1], 10) - 1;
-            const y = p[2].length === 2 ? parseInt("20" + p[2], 10) : parseInt(p[2], 10);
-            if (!isNaN(d) && !isNaN(m) && !isNaN(y)) return new Date(y, m, d);
+    // Caso 2: Formato YYYY-MM-DD
+    if (str.includes('-')) {
+        const p = str.split(' ')[0].split('-');
+        if (p.length === 3 && p[0].length === 4) {
+            const y = parseInt(p[0], 10);
+            const m = parseInt(p[1], 10);
+            const d = parseInt(p[2], 10);
+            if (!isNaN(y) && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                const dt = new Date(y, m - 1, d);
+                if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) return dt;
+            }
         }
     }
-    if (!isNaN(str) && Number(str) > 20000) {
-        return new Date(Math.round((Number(str) - 25569) * 86400 * 1000));
+
+    // Caso 3: Formato DD/MM/YYYY (o MM/DD/YYYY si el segundo número > 12)
+    if (str.includes('/')) {
+        const p = str.split(' ')[0].split('/');
+        if (p.length === 3) {
+            let p0 = parseInt(p[0], 10);
+            let p1 = parseInt(p[1], 10);
+            let y = p[2].length === 2 ? parseInt("20" + p[2], 10) : parseInt(p[2], 10);
+            let d = p0;
+            let m = p1;
+            if (p1 > 12 && p0 <= 12) {
+                m = p0;
+                d = p1;
+            }
+            if (!isNaN(y) && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                const dt = new Date(y, m - 1, d);
+                if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) return dt;
+            }
+        }
     }
     return null;
 }
@@ -44,7 +79,7 @@ export async function processMainBaseActivos(file, targetTab, mesTrabajo) {
             const data = await readFileAsArrayBuffer(file);
             const workbook = XLSX.read(data, { type: 'array' });
             const sheetName = workbook.SheetNames[0];
-            const rawData = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { raw: false, defval: "" });
+            const rawData = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: "" });
 
             let discardedRecords = [];
 
@@ -248,10 +283,14 @@ export async function crossReferenceServicesActivos(files, currentDatabase) {
 }
 //#endregion
 
-//#region SECCIÓN 4: CITAS EFECTIVAS POR VIN (CORTE INDIVIDUAL -45 DÍAS Y SOLO NUEVOS)
-export async function markEffectiveAppointments(fileFacturas, fileAsesores, currentDatabase, mesTrabajo) {
+//#region SECCIÓN 4: CITAS EFECTIVAS POR VIN (2 ASESORES + CORTE INDIVIDUAL -45 DÍAS + MULTIBASE)
+export async function markEffectiveAppointments(fileFacturas, filesAsesores, currentDatabase, mesTrabajo) {
     return new Promise(async (resolve, reject) => {
         try {
+            const asesorFiles = Array.isArray(filesAsesores)
+                ? filesAsesores.filter(Boolean)
+                : (filesAsesores ? [filesAsesores] : []);
+
             const dataFacturas = await readFileAsArrayBuffer(fileFacturas);
             const wbFacturas = XLSX.read(dataFacturas, { type: 'array' });
             const rawFacturas = XLSX.utils.sheet_to_json(wbFacturas.Sheets[wbFacturas.SheetNames[0]], { defval: "" });
@@ -260,35 +299,50 @@ export async function markEffectiveAppointments(fileFacturas, fileAsesores, curr
             rawFacturas.forEach(row => {
                 const factura = String(row['Factura'] || '').trim().toUpperCase();
                 const vin = String(row['No. SERIE'] || row['VIN'] || '').trim().toUpperCase();
-                const fechaFac = String(row['FECHA'] || '').trim();
+                const fechaFac = row['FECHA'] || row['FECHA FACTURA'] || '';
                 if (factura && vin) mapFacturaData[factura] = { vin: vin, fechaFac: fechaFac };
             });
 
-            const dataAsesores = await readFileAsArrayBuffer(fileAsesores);
-            const wbAsesores = XLSX.read(dataAsesores, { type: 'array' });
-            const rawAsesores = XLSX.utils.sheet_to_json(wbAsesores.Sheets[wbAsesores.SheetNames[0]], { range: 3, defval: "" }); 
-
             const mapVinToServicio = {};
-            rawAsesores.forEach(row => {
-                const factura = String(row['NO.FACTURA'] || '').trim().toUpperCase();
-                const clasificacion = String(row['CLASIFICACION'] || '').trim().toUpperCase();
-                const descripcion = String(row['DESCRIPCION'] || '').trim();
+            for (let i = 0; i < asesorFiles.length; i++) {
+                const dataAsesores = await readFileAsArrayBuffer(asesorFiles[i]);
+                const wbAsesores = XLSX.read(dataAsesores, { type: 'array' });
+                const rawAsesores = XLSX.utils.sheet_to_json(wbAsesores.Sheets[wbAsesores.SheetNames[0]], { range: 3, defval: "" });
 
-                if (factura && clasificacion === 'MO DE MANTENIMIENTO') {
-                    const facData = mapFacturaData[factura];
-                    if (facData && facData.vin) {
-                        if (!mapVinToServicio[facData.vin]) mapVinToServicio[facData.vin] = { descripciones: [], fecha_factura: facData.fechaFac };
-                        mapVinToServicio[facData.vin].descripciones.push(descripcion);
+                rawAsesores.forEach(row => {
+                    const factura = String(row['NO.FACTURA'] || '').trim().toUpperCase();
+                    const clasificacion = String(row['CLASIFICACION'] || '').trim().toUpperCase();
+                    const descripcion = String(row['DESCRIPCION'] || '').trim();
+
+                    if (factura && clasificacion === 'MO DE MANTENIMIENTO') {
+                        const facData = mapFacturaData[factura];
+                        if (facData && facData.vin) {
+                            const fechaActualObj = parseExcelDate(facData.fechaFac);
+                            if (!mapVinToServicio[facData.vin]) {
+                                mapVinToServicio[facData.vin] = {
+                                    descripciones: [],
+                                    fecha_factura: facData.fechaFac,
+                                    fechaObj: fechaActualObj
+                                };
+                            } else if (fechaActualObj && (!mapVinToServicio[facData.vin].fechaObj || fechaActualObj > mapVinToServicio[facData.vin].fechaObj)) {
+                                mapVinToServicio[facData.vin].fecha_factura = facData.fechaFac;
+                                mapVinToServicio[facData.vin].fechaObj = fechaActualObj;
+                            }
+                            if (descripcion) {
+                                mapVinToServicio[facData.vin].descripciones.push(descripcion);
+                            }
+                        }
                     }
-                }
-            });
+                });
+            }
 
             let verifiedRecords = [];
             currentDatabase.forEach(client => {
-                // Evita volver a contar y sobrescribir clientes que ya fueron marcados antes
+                // Solo omite clientes ya cerrados/confirmados definitivamente.
+                // Los PROACTIVO ("Por Confirmar" / "Facturó Adelantado") SÍ se reevalúan
+                // cuando llega su factura real de MO DE MANTENIMIENTO.
                 if (
                     client.contactado === 'CITA_EFECTIVA' ||
-                    client.contactado === 'PROACTIVO' ||
                     client.contactado === 'PROACTIVO_CONFIRMADO'
                 ) {
                     return;
@@ -308,29 +362,38 @@ export async function markEffectiveAppointments(fileFacturas, fileAsesores, curr
                         } else { if(maxKms === -1) mejorServicio = desc; }
                     });
                     
-                    const fechaFactura = parseExcelDate(dataServicio.fecha_factura);
+                    const fechaFactura = dataServicio.fechaObj || parseExcelDate(dataServicio.fecha_factura);
                     const fechaProxServicio = parseExcelDate(client.proximo_servicio);
 
-                    // Corte individual: 45 días antes de su propio proximo_servicio (Activos y Primer Servicio)
+                    const esRezagado = Boolean(client.es_rezagado || client.contactado === 'DEMORADO');
+                    const esInactivo = client.tab_type === 'inactivos';
+
+                    // Corte individual: 45 días antes de su propio proximo_servicio (solo Activos y Primer Servicio no rezagados)
                     let estatusFinal = 'CITA_EFECTIVA';
-                    if (fechaFactura && fechaProxServicio) {
+                    if (!esRezagado && !esInactivo && fechaFactura && fechaProxServicio) {
                         const fechaCorte45 = new Date(
                             fechaProxServicio.getFullYear(),
                             fechaProxServicio.getMonth(),
                             fechaProxServicio.getDate() - 45
                         );
                         if (fechaFactura < fechaCorte45) {
-                            estatusFinal = 'PROACTIVO';
+                            // Si ya venía como PROACTIVO sin confirmar y ahora se confirma con MO DE MANTENIMIENTO, se confirma
+                            estatusFinal = client.contactado === 'PROACTIVO' ? 'PROACTIVO_CONFIRMADO' : 'PROACTIVO';
                         }
                     }
 
-                    let fechaPrint = fechaFactura ? formatDateDDMMYYYY(fechaFactura) : dataServicio.fecha_factura;
+                    let fechaPrint = fechaFactura ? formatDateDDMMYYYY(fechaFactura) : String(dataServicio.fecha_factura || '').trim();
+                    const seccion = esInactivo
+                        ? 'inactivos'
+                        : (esRezagado ? 'rezagados' : (client.tab_type === 'primer' ? 'primer' : 'activos'));
 
                     verifiedRecords.push({
                         firebaseId: client.firebaseId,
+                        seccion,
                         servicio_realizado: mejorServicio, 
                         fecha_factura_efectiva: fechaPrint,
-                        contactado: estatusFinal
+                        contactado: estatusFinal,
+                        limpiarProactivo: estatusFinal === 'CITA_EFECTIVA' && Boolean(client.servicio_proactivo || client.orden_proactivo)
                     });
                 }
             });

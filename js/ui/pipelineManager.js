@@ -6,6 +6,14 @@ import { setDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.13.0/fi
 import { db, doc, updateDoc } from '../config/firebaseConfig.js';
 import { registrarAuditoriaSilenciosa } from '../logic/auditoriaLogic.js?v=2.9';
 import { adminMode } from '../auth/accessController.js?v=2.9';
+import { generarSpeechPrimerServicio, limpiarTelefonoWhatsApp } from '../logic/speechPrimerServicio.js?v=3.2';
+import {
+    MODELOS_CATALOGO,
+    KM_OPCIONES,
+    detectarModeloCatalogo,
+    detectarSiguienteServicioKm,
+    obtenerPreciosServicio
+} from '../logic/preciosServicio.js?v=3.2';
 
 export const TIMELINE_STEPS = [
     { name: "Inv. (45D)", action: "Invitación Inicial (45 días antes)" },
@@ -109,6 +117,9 @@ let syncCallback = null;
 let renderCallback = null;
 let viewingStep = 0;
 let proactivoIndex = null;
+let selectedModeloKey = '';
+let selectedKm = 10;
+let selectedPaqueteKey = 'oro';
 
 //#region SECCIÓN 1: INICIALIZADOR PROTEGIDO
 export function initPipelineManager(dbRef, syncFn, renderFn) {
@@ -140,7 +151,14 @@ export function initPipelineManager(dbRef, syncFn, renderFn) {
     if (btnProactivoNo) {
         btnProactivoNo.addEventListener('click', async () => {
             const client = activeDatabase[proactivoIndex];
-            const updateObj = { contactado: 'PENDIENTE', paso_actual: 0 };
+            const updateObj = {
+                contactado: 'PENDIENTE',
+                paso_actual: 0,
+                servicio_proactivo: null,
+                orden_proactivo: null,
+                fecha_proactivo: null,
+                asesor_proactivo: null
+            };
             await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
             Object.assign(client, updateObj);
             document.getElementById('proactivo-modal').classList.add('hidden');
@@ -154,6 +172,186 @@ export function initPipelineManager(dbRef, syncFn, renderFn) {
             document.getElementById('proactivo-modal').classList.add('hidden');
         });
     }
+
+    // Controles del Speech WhatsApp (Primer Servicio)
+    const btnCopySpeech = document.getElementById('btn-copy-speech');
+    if (btnCopySpeech) {
+        btnCopySpeech.addEventListener('click', async () => {
+            const ta = document.getElementById('speech-textarea');
+            if (!ta || !ta.value.trim()) return;
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(ta.value);
+                } else {
+                    ta.select();
+                    document.execCommand('copy');
+                }
+                const origText = btnCopySpeech.textContent;
+                btnCopySpeech.textContent = '✅ ¡Copiado!';
+                setTimeout(() => { btnCopySpeech.textContent = origText; }, 1800);
+            } catch (err) {
+                console.warn('Error al copiar speech:', err);
+                ta.select();
+                document.execCommand('copy');
+            }
+        });
+    }
+
+    const btnSendWhatsapp = document.getElementById('btn-send-whatsapp');
+    if (btnSendWhatsapp) {
+        btnSendWhatsapp.addEventListener('click', () => {
+            const client = activeDatabase[editingIndex];
+            const ta = document.getElementById('speech-textarea');
+            if (!client || !ta || !ta.value.trim()) return;
+            const waPhone = limpiarTelefonoWhatsApp(client.telefono);
+            if (!waPhone) {
+                return alert('Este cliente no tiene un teléfono válido de 10 dígitos. Usa "Copiar Speech" para enviarlo manualmente.');
+            }
+            const url = `https://wa.me/${waPhone}?text=${encodeURIComponent(ta.value)}`;
+            window.open(url, '_blank', 'noopener,noreferrer');
+        });
+    }
+
+    const btnSpeechReset = document.getElementById('btn-speech-reset');
+    if (btnSpeechReset) {
+        btnSpeechReset.addEventListener('click', () => {
+            const client = activeDatabase[editingIndex];
+            if (!client) return;
+            const speech = generarSpeechPrimerServicio(client, viewingStep, getCurrentCotizacion());
+            const ta = document.getElementById('speech-textarea');
+            if (ta) ta.value = speech.texto;
+        });
+    }
+
+    // Inicializar selectores del Cotizador de Paquetes (1 sola vez)
+    const modelSel = document.getElementById('price-model-select');
+    if (modelSel && modelSel.options.length === 0) {
+        modelSel.innerHTML = `<option value="">-- Seleccionar modelo --</option>` +
+            MODELOS_CATALOGO.map(m => `<option value="${m}">${m}</option>`).join('');
+        modelSel.addEventListener('change', () => {
+            selectedModeloKey = modelSel.value;
+            renderPricePackagesGrid(true);
+        });
+    }
+
+    const kmSel = document.getElementById('price-km-select');
+    if (kmSel && kmSel.options.length === 0) {
+        kmSel.innerHTML = KM_OPCIONES.map(k => `<option value="${k}">${k},000 km</option>`).join('');
+        kmSel.addEventListener('change', () => {
+            selectedKm = parseInt(kmSel.value, 10) || 10;
+            renderPricePackagesGrid(true);
+        });
+    }
+}
+
+function getCurrentCotizacion() {
+    if (!selectedModeloKey) return null;
+    const paquetes = obtenerPreciosServicio(selectedModeloKey, selectedKm);
+    if (!paquetes) return null;
+    const elegido = paquetes.find(p => p.key === selectedPaqueteKey) || paquetes[0];
+    if (!elegido || !elegido.precio) return null;
+    return {
+        modelo: selectedModeloKey,
+        km: selectedKm,
+        kmTexto: `${selectedKm.toLocaleString('es-MX')},000 km`,
+        paqueteKey: elegido.key,
+        paqueteNombre: elegido.nombre,
+        precio: elegido.precio,
+        precioTexto: elegido.precioTexto
+    };
+}
+
+function initPriceEstimatorForClient(client) {
+    selectedModeloKey = detectarModeloCatalogo(client?.auto, client?.modelo_anio) || '';
+    const kmInfo = detectarSiguienteServicioKm(client);
+    selectedKm = kmInfo.km;
+    selectedPaqueteKey = 'oro'; // Preferente: Paquete Oro
+
+    const modelSel = document.getElementById('price-model-select');
+    const kmSel = document.getElementById('price-km-select');
+    const hintEl = document.getElementById('price-km-hint');
+
+    if (modelSel) modelSel.value = selectedModeloKey;
+    if (kmSel) kmSel.value = String(selectedKm);
+    if (hintEl) {
+        hintEl.textContent = selectedModeloKey
+            ? kmInfo.origen
+            : `${kmInfo.origen} · Selecciona el modelo Hyundai`;
+    }
+
+    renderPricePackagesGrid(false);
+}
+
+function renderPricePackagesGrid(refreshSpeech = false) {
+    const grid = document.getElementById('price-packages-grid');
+    if (!grid) return;
+
+    const paquetes = selectedModeloKey ? obtenerPreciosServicio(selectedModeloKey, selectedKm) : null;
+    if (!paquetes) {
+        grid.innerHTML = `<div class="price-pkg-empty">Selecciona un modelo Hyundai arriba para calcular los 4 paquetes de ${selectedKm},000 km.</div>`;
+    } else {
+        grid.innerHTML = paquetes.map(pkg => {
+            const isSel = pkg.key === selectedPaqueteKey;
+            const goldClass = pkg.recomendado ? 'is-gold' : '';
+            const selClass = isSel ? 'is-selected' : '';
+            const star = pkg.recomendado ? '<span class="price-pkg-star" title="Paquete recomendado">★ Oro</span>' : '';
+            return `
+                <button type="button" class="price-pkg-card ${goldClass} ${selClass}" data-pkg-key="${pkg.key}">
+                    <span class="price-pkg-name"><span>${pkg.corto}</span>${star}</span>
+                    <span class="price-pkg-amount">${pkg.precioTexto}</span>
+                </button>
+            `;
+        }).join('');
+
+        grid.querySelectorAll('.price-pkg-card').forEach(btn => {
+            btn.addEventListener('click', () => {
+                selectedPaqueteKey = btn.getAttribute('data-pkg-key') || 'oro';
+                renderPricePackagesGrid(true);
+            });
+        });
+    }
+
+    if (refreshSpeech && editingIndex !== null && activeDatabase[editingIndex]) {
+        renderSpeechWhatsAppBox(activeDatabase[editingIndex], 'DEFAULT');
+    }
+}
+
+function renderSpeechWhatsAppBox(client, stateOverride = 'DEFAULT') {
+    const box = document.getElementById('speech-whatsapp-box');
+    if (!box) return;
+
+    const esRezagado = Boolean(client && (client.es_rezagado || client.contactado === 'DEMORADO'));
+    const esCerrado = Boolean(
+        !client ||
+        client.agendo === 'SI' ||
+        client.contactado === 'CITA_EFECTIVA' ||
+        client.contactado === 'PROACTIVO_CONFIRMADO' ||
+        client.contactado === 'PERDIDO'
+    );
+
+    const debeMostrar = client && client.tab_type === 'primer' && !esRezagado && !esCerrado && stateOverride === 'DEFAULT';
+    if (!debeMostrar) {
+        box.classList.add('hidden');
+        return;
+    }
+
+    const speech = generarSpeechPrimerServicio(client, viewingStep, getCurrentCotizacion());
+    const labelEl = document.getElementById('speech-step-label');
+    const taEl = document.getElementById('speech-textarea');
+    const btnWa = document.getElementById('btn-send-whatsapp');
+
+    if (labelEl) labelEl.textContent = speech.titulo;
+    if (taEl) taEl.value = speech.texto;
+
+    if (btnWa) {
+        const waPhone = limpiarTelefonoWhatsApp(client.telefono);
+        btnWa.disabled = !waPhone;
+        btnWa.title = waPhone
+            ? `Abrir WhatsApp para ${client.telefono}`
+            : 'Sin teléfono válido de 10 dígitos — usa Copiar Speech';
+    }
+
+    box.classList.remove('hidden');
 }
 //#endregion
 
@@ -204,6 +402,7 @@ window.openModal = function (index) {
     document.getElementById('pause-reason-container').classList.add('hidden');
     document.getElementById('cita-date-container').classList.add('hidden');
 
+    initPriceEstimatorForClient(d);
     renderTimelineUI(d);
     renderModalHistory(d);
     document.getElementById('client-modal').classList.remove('hidden');
@@ -257,6 +456,8 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
     const title = document.getElementById('action-title');
     const desc = document.getElementById('action-desc');
     const buttons = document.getElementById('action-buttons');
+
+    renderSpeechWhatsAppBox(client, stateOverride);
 
     if (viewingStep < finalIdx) {
         title.textContent = `Gestión: ${steps[viewingStep].name}`;
@@ -312,9 +513,34 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
                 <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Cancelar Cita (Perdido)</button>
                 <button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>
             `;
-        } else {
-            desc.textContent = client.contactado === 'PERDIDO' ? `Perdido por: ${client.motivo_pausa}` : "Ciclo de contactos completado.";
+        } else if (client.contactado === 'PERDIDO') {
+            desc.textContent = `Perdido por: ${client.motivo_pausa}`;
             buttons.innerHTML = `<button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>`;
+        } else if (client.contactado === 'CITA_EFECTIVA' || client.contactado === 'PROACTIVO_CONFIRMADO') {
+            desc.textContent = "Ciclo de contactos completado.";
+            buttons.innerHTML = `<button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>`;
+        } else if (stateOverride === 'AGENDANDO') {
+            desc.textContent = "Selecciona la fecha programada de la cita:";
+            document.getElementById('cita-date-container').classList.remove('hidden');
+            buttons.innerHTML = `
+                <button class="btn-corp-primary" onclick="procesarTimeline('EXITO_CITA')">Confirmar Cita</button>
+                <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('DEFAULT')">Cancelar</button>
+            `;
+        } else if (stateOverride === 'PAUSANDO') {
+            desc.textContent = "Indica el motivo por el cual el cliente se marca como perdido:";
+            document.getElementById('pause-reason-container').classList.remove('hidden');
+            buttons.innerHTML = `
+                <button class="btn-corp-danger" onclick="procesarTimeline('CONFIRMAR_PAUSA')">Confirmar Pérdida</button>
+                <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('DEFAULT')">Cancelar</button>
+            `;
+        } else {
+            title.textContent = `Gestión: ${steps[finalIdx].name}`;
+            desc.textContent = "Último contacto del ciclo (Día Cero). Puedes enviar recordatorio, agendar cita o marcar perdido:";
+            buttons.innerHTML = `
+                <button class="btn-corp-primary" onclick="cambiarEstadoTimeline('AGENDANDO')">Agendar Cita</button>
+                <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Marcar como Perdido</button>
+                <button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>
+            `;
         }
     }
 };

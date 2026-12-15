@@ -1,10 +1,10 @@
 //#region SECCIÓN 1: IMPORTS DE MÓDULOS Y DEPENDENCIAS
 import { db, collection, getDocs, doc, writeBatch, updateDoc } from './config/firebaseConfig.js';
-import { processMainBaseActivos, crossReferenceServicesActivos, enrichClientDataActivos, markEffectiveAppointments, confirmPrepikingAppointments } from './logic/activosLogic.js?v=2.9';
+import { processMainBaseActivos, crossReferenceServicesActivos, enrichClientDataActivos, markEffectiveAppointments, confirmPrepikingAppointments } from './logic/activosLogic.js?v=3.3';
 import { processPrimerServicioBase } from './logic/primerServicioLogic.js?v=2.9';
 import { processMainBaseInactivos } from './logic/inactivosLogic.js?v=2.9';
 import { initAuth, adminMode } from './auth/accessController.js?v=2.9';
-import { initPipelineManager } from './ui/pipelineManager.js?v=2.9';
+import { initPipelineManager } from './ui/pipelineManager.js?v=3.3';
 import { registrarMetaDiariaSilenciosa } from './logic/auditoriaLogic.js?v=2.9';
 import { renderKpiAdminDashboard } from './ui/kpiAdminManager.js?v=2.9';
 //#endregion
@@ -109,7 +109,7 @@ document.querySelectorAll('.custom-file-input').forEach(input => {
             textSpan.textContent = input.files.length > 1 ? `${input.files.length} archivos` : input.files[0].name;
             lbl.classList.add('has-file');
         } else {
-            textSpan.textContent = '+ Adjuntar Excel';
+            textSpan.textContent = lbl.getAttribute('data-default-label') || '+ Adjuntar Excel';
             lbl.classList.remove('has-file');
         }
     });
@@ -314,7 +314,11 @@ function updateFilterButtons(activeBtn) {
     });
     activeBtn.classList.add('active');
 }
-document.getElementById('search-input').addEventListener('input', renderTable);
+let searchDebounceTimer = null;
+document.getElementById('search-input').addEventListener('input', () => {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(renderTable, 120);
+});
 //#endregion
 
 //#region SECCIÓN 7: RUTINAS DE CARGA Y LIMPIEZA (PANEL ADMIN 0520)
@@ -468,12 +472,15 @@ async function finalizeBaseUpload() {
         const totalLotes = Math.ceil(tempNewRecords.length / chunkSize);
         uploadStatus.textContent = `Preparando ${tempNewRecords.length} clientes en ${totalLotes} lotes... ☁️`;
 
+        const uploadedWithIds = [];
         for (let i = 0; i < tempNewRecords.length; i += chunkSize) {
             const batch = writeBatch(db);
             const chunk = tempNewRecords.slice(i, i + chunkSize);
             
             chunk.forEach(record => { 
-                batch.set(doc(collection(db, "clientes")), record); 
+                const newRef = doc(collection(db, "clientes"));
+                batch.set(newRef, record);
+                uploadedWithIds.push({ firebaseId: newRef.id, ...record });
             });
             
             const loteActual = Math.floor(i / chunkSize) + 1;
@@ -486,15 +493,15 @@ async function finalizeBaseUpload() {
             await new Promise(resolve => setTimeout(resolve, 500)); 
         }
 
+        // Actualización directa en RAM (0 lecturas extra a Firebase)
+        database.push(...uploadedWithIds);
+
         document.getElementById('base-report-modal').classList.add('hidden'); 
         tempNewRecords = [];
         document.getElementById('mes-filtro').value = document.getElementById('upload-mes').value;
         document.getElementById('mes-filtro').dispatchEvent(new Event('change'));
         
-        uploadStatus.textContent = "Sincronizando tabla final... 🔄";
-        await syncWithFirebase(); 
-        
-        alert("✅ Carga masiva completada con éxito.");
+        alert(`✅ Carga masiva completada con éxito (${uploadedWithIds.length} clientes).`);
         uploadStatus.textContent = "";
 
     } catch (error) {
@@ -556,18 +563,21 @@ if (btnTelefonos) {
 }
 
 // =========================================================
-// 7.3 OPCIÓN 3: SEPARACIÓN DE PROACTIVO Y PURGA DE CORTESÍAS
+// 7.3 OPCIÓN 3: SEPARACIÓN DE PROACTIVO Y PURGA DE CORTESÍAS (2 ASESORES)
 // =========================================================
 document.getElementById('btn-process-asesores').addEventListener('click', async () => {
-    const files = document.getElementById('excel-asesores').files;
+    const fileAsesor1 = document.getElementById('excel-asesor-1')?.files[0];
+    const fileAsesor2 = document.getElementById('excel-asesor-2')?.files[0];
+    const files = [fileAsesor1, fileAsesor2].filter(Boolean);
     const mesTrabajo = document.getElementById('upload-mes').value;
-    if (files.length === 0 || !mesTrabajo) return alert("Selecciona el mes destino y los archivos de asesores.");
+    if (files.length === 0 || !mesTrabajo) return alert("Selecciona el mes destino y adjunta al menos 1 archivo de asesor.");
 
-    uploadStatus.textContent = "Cruzando asesores y purgando... ⏳";
+    uploadStatus.textContent = `Cruzando ${files.length} reporte(s) de asesores y purgando... ⏳`;
     try {
         const targetClients = database.filter(d => d.tab_type === activeTab && d.mes_anio === mesTrabajo);
         const result = await crossReferenceServicesActivos(files, targetClients);
-        tempSafeDatabase = [...result.verified, ...result.unaffected];
+        // Solo guardamos en tempSafeDatabase los verificados con cambio real (ahorra escrituras en Firebase)
+        tempSafeDatabase = [...result.verified];
         tempPendingPurge = result.pendingPurge;
 
         if (tempPendingPurge.length > 0) {
@@ -589,8 +599,16 @@ document.getElementById('btn-process-asesores').addEventListener('click', async 
                     if (c.servicio_proactivo) data.servicio_proactivo = c.servicio_proactivo;
                     return { id: c.firebaseId, data };
                 });
-            if (ops.length > 0) await commitBatchInChunks(ops);
-            await syncWithFirebase();
+            if (ops.length > 0) {
+                await commitBatchInChunks(ops);
+                // Actualización directa en RAM (0 lecturas a Firebase)
+                ops.forEach(op => {
+                    const orig = database.find(d => d.firebaseId === op.id);
+                    if (orig) Object.assign(orig, op.data);
+                });
+            }
+            renderTable();
+            uploadStatus.textContent = `✅ Asesores cruzados (${ops.length} kilometrajes actualizados).`;
         }
     } catch (err) { console.error(err); uploadStatus.textContent = "Error al filtrar asesores."; }
 });
@@ -613,9 +631,17 @@ document.getElementById('btn-confirm-purge').addEventListener('click', async () 
             }
         });
 
-        if (ops.length > 0) await commitBatchInChunks(ops);
+        if (ops.length > 0) {
+            await commitBatchInChunks(ops);
+            // Actualización directa en RAM (0 lecturas a Firebase)
+            ops.forEach(op => {
+                const orig = database.find(d => d.firebaseId === op.id);
+                if (orig) Object.assign(orig, op.data);
+            });
+        }
         document.getElementById('report-modal').classList.add('hidden');
-        await syncWithFirebase();
+        renderTable();
+        uploadStatus.textContent = `✅ Purga y actualización aplicadas (${ops.length} cambios).`;
     } catch (err) { console.error(err); uploadStatus.textContent = "Error al confirmar purga."; }
 });
 
@@ -624,36 +650,48 @@ document.getElementById('btn-cancel-report').addEventListener('click', () => {
 });
 
 // =========================================================
-// 7.4 OPCIÓN 4: CITAS EFECTIVAS (CRUCE FACTURAS Y ASESORES)
+// 7.4 OPCIÓN 4: CITAS EFECTIVAS (CRUCE FACTURAS + 2 ASESORES EN TODAS LAS BASES)
 // =========================================================
 const btnEfectivas = document.getElementById('btn-process-efectivas');
 if (btnEfectivas) {
     btnEfectivas.addEventListener('click', async () => {
-        const fileFacturas = document.getElementById('excel-facturas').files[0];
-        const fileAsesores = document.getElementById('excel-efectivas').files[0];
+        const fileFacturas = document.getElementById('excel-facturas')?.files[0];
+        const fileAsesor1 = document.getElementById('excel-efectivas-1')?.files[0];
+        const fileAsesor2 = document.getElementById('excel-efectivas-2')?.files[0];
+        const filesAsesores = [fileAsesor1, fileAsesor2].filter(Boolean);
         const mesTrabajo = document.getElementById('upload-mes').value;
 
-        if (!fileFacturas || !fileAsesores || !mesTrabajo) return alert("Debes seleccionar el mes destino y subir ambos archivos.");
+        if (!fileFacturas || filesAsesores.length === 0 || !mesTrabajo) {
+            return alert("Debes seleccionar el mes destino, subir Facturas (VIN) y al menos 1 reporte de Asesor.");
+        }
 
-        uploadStatus.textContent = "Analizando Facturas y VINs... ⏳";
+        uploadStatus.textContent = `Analizando Facturas y ${filesAsesores.length} reporte(s) en todas las bases... ⏳`;
         try {
-            const targetClients = activeTab === 'rezagados'
-                ? database.filter(d => (d.es_rezagado || d.contactado === 'DEMORADO') && d.mes_anio === mesTrabajo)
-                : activeTab === 'inactivos'
-                    ? database.filter(d => d.tab_type === 'inactivos')
-                    : database.filter(d => d.tab_type === activeTab && d.mes_anio === mesTrabajo && !d.es_rezagado && d.contactado !== 'DEMORADO');
+            // Cruza automáticamente Activos, Primer Servicio y Rezagados del Mes destino + toda la Base Inactivos
+            const targetClients = database.filter(d => {
+                if (!d || d.tab_type === 'papelera') return false;
+                if (d.tab_type === 'inactivos') return true;
+                if (esClienteRezagado(d)) return d.mes_anio === mesTrabajo;
+                return (d.tab_type === 'activos' || d.tab_type === 'primer') && d.mes_anio === mesTrabajo;
+            });
 
-            const resultUpdates = await markEffectiveAppointments(fileFacturas, fileAsesores, targetClients, mesTrabajo);
+            const resultUpdates = await markEffectiveAppointments(fileFacturas, filesAsesores, targetClients, mesTrabajo);
 
             if (resultUpdates.length > 0) {
-                const ops = resultUpdates.map(u => ({
-                    id: u.firebaseId,
-                    data: {
+                const ops = resultUpdates.map(u => {
+                    const data = {
                         servicio_realizado: u.servicio_realizado,
                         fecha_factura_efectiva: u.fecha_factura_efectiva,
                         contactado: u.contactado
+                    };
+                    if (u.limpiarProactivo) {
+                        data.servicio_proactivo = null;
+                        data.orden_proactivo = null;
+                        data.fecha_proactivo = null;
+                        data.asesor_proactivo = null;
                     }
-                }));
+                    return { id: u.firebaseId, data };
+                });
                 await commitBatchInChunks(ops);
 
                 // Actualización directa en RAM (0 lecturas a Firebase)
@@ -663,10 +701,21 @@ if (btnEfectivas) {
                 });
                 renderTable();
 
-                uploadStatus.textContent = `✅ Citas efectivas actualizadas (${resultUpdates.length}).`;
-                alert(`✅ ¡ÉXITO! Se marcaron ${resultUpdates.length} servicios nuevos exitosamente.`);
+                const conteo = { activos: 0, primer: 0, rezagados: 0, inactivos: 0 };
+                resultUpdates.forEach(u => {
+                    if (u.seccion && conteo[u.seccion] !== undefined) conteo[u.seccion]++;
+                });
+
+                uploadStatus.textContent = `✅ Citas efectivas actualizadas (${resultUpdates.length} en total).`;
+                alert(
+                    `✅ ¡ÉXITO! Se marcaron ${resultUpdates.length} servicios nuevos (${formatMesCorto(mesTrabajo)} + Inactivos):\n\n` +
+                    `• Base Activos: ${conteo.activos}\n` +
+                    `• Primer Servicio: ${conteo.primer}\n` +
+                    `• Base Rezagados: ${conteo.rezagados}\n` +
+                    `• Base Inactivos: ${conteo.inactivos}`
+                );
             } else {
-                alert("⚠️ No se encontraron nuevas coincidencias para Citas.");
+                alert("⚠️ No se encontraron nuevas coincidencias para Citas en ninguna base.");
                 uploadStatus.textContent = "";
             }
         } catch (err) { console.error(err); uploadStatus.textContent = "Error al procesar el Cruce Taller."; }
@@ -714,8 +763,16 @@ if (btnClearSmart) {
             });
             if (operationCount > 0) batchPromises.push(currentBatch.commit());
             await Promise.all(batchPromises);
-            await syncWithFirebase();
-            alert(`✅ Limpieza Exitosa. Registros enviados a la Bóveda.`); uploadStatus.textContent = "";
+
+            // Actualización directa en RAM (0 lecturas a Firebase)
+            const deletedIds = new Set(registrosABorrar.map(c => c.firebaseId).filter(Boolean));
+            for (let idx = database.length - 1; idx >= 0; idx--) {
+                if (deletedIds.has(database[idx].firebaseId)) {
+                    database.splice(idx, 1);
+                }
+            }
+            renderTable();
+            alert(`✅ Limpieza Exitosa (${deletedIds.size} registros enviados a la Bóveda).`); uploadStatus.textContent = "";
         } catch (error) { console.error(error); uploadStatus.textContent = "Error al limpiar la nube."; }
     });
 }
@@ -992,23 +1049,40 @@ function renderExportPrimerVentasButton(mesActual) {
 }
 
 // =========================================================
-// 8.3 PANEL LATERAL DERECHO: OBJETIVO DE HOY (SEPARADO POR BASE)
+// 8.3 PANEL LATERAL DERECHO: OBJETIVO DE HOY + NO CONTACTADOS (DÍA HÁBIL ANTERIOR)
 // =========================================================
+function getDiaHabilAnterior(hoy) {
+    const ayer = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 1);
+    // Si ayer fue domingo (0), se toma el sábado inmediato anterior
+    if (ayer.getDay() === 0) {
+        ayer.setDate(ayer.getDate() - 1);
+    }
+    ayer.setHours(0, 0, 0, 0);
+    return ayer;
+}
+
 function renderDailyGoalSidebar() {
     const listEl = document.getElementById('daily-goal-list');
     const countEl = document.getElementById('daily-goal-count');
+    const missedListEl = document.getElementById('missed-goal-list');
+    const missedCountEl = document.getElementById('missed-goal-count');
+    const missedSubEl = document.getElementById('missed-goal-sub');
     if (!listEl || !countEl) return;
 
     const hoy = new Date();
     hoy.setHours(0, 0, 0, 0);
     const hoyTime = hoy.getTime();
 
-    const grupos = {
-        rezagados: [],
-        activos: [],
-        primer: [],
-        inactivos: []
-    };
+    const ayerHabil = getDiaHabilAnterior(hoy);
+    const ayerTime = ayerHabil.getTime();
+    const diasCortos = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+    const ayerLabel = `${diasCortos[ayerHabil.getDay()]} ${String(ayerHabil.getDate()).padStart(2, '0')}/${String(ayerHabil.getMonth() + 1).padStart(2, '0')}`;
+    if (missedSubEl) {
+        missedSubEl.textContent = `Pendientes del ${ayerLabel} que no se contactaron. Clic para gestionar.`;
+    }
+
+    const gruposHoy = { rezagados: [], activos: [], primer: [], inactivos: [] };
+    const gruposAyer = { rezagados: [], activos: [], primer: [], inactivos: [] };
 
     database.forEach((client, realIndex) => {
         if (!client || client.tab_type === 'papelera') return;
@@ -1027,36 +1101,37 @@ function renderDailyGoalSidebar() {
         if (client.tab_type === 'inactivos' && (client.paso_actual || 0) >= 8) return;
 
         const next = calculateNextContact(client);
-        if (next.dateObj && next.dateObj.getTime() === hoyTime) {
-            if (esRez) grupos.rezagados.push({ client, realIndex, esRez: true });
-            else if (client.tab_type === 'primer') grupos.primer.push({ client, realIndex, esRez: false });
-            else if (client.tab_type === 'inactivos') grupos.inactivos.push({ client, realIndex, esRez: false });
-            else grupos.activos.push({ client, realIndex, esRez: false });
+        if (!next.dateObj) return;
+
+        const nextTime = next.dateObj.getTime();
+        let targetGrupos = null;
+        if (nextTime === hoyTime) targetGrupos = gruposHoy;
+        else if (nextTime === ayerTime) targetGrupos = gruposAyer;
+
+        if (targetGrupos) {
+            if (esRez) targetGrupos.rezagados.push({ client, realIndex, esRez: true });
+            else if (client.tab_type === 'primer') targetGrupos.primer.push({ client, realIndex, esRez: false });
+            else if (client.tab_type === 'inactivos') targetGrupos.inactivos.push({ client, realIndex, esRez: false });
+            else targetGrupos.activos.push({ client, realIndex, esRez: false });
         }
     });
 
-    const totalHoy = grupos.rezagados.length + grupos.activos.length + grupos.primer.length + grupos.inactivos.length;
-    countEl.textContent = totalHoy;
-
-    if (totalHoy === 0) {
-        listEl.innerHTML = `<div class="daily-goal-empty">¡Objetivo de hoy al día! ✅<br><span style="font-weight:400; color:var(--am-muted);">No quedan contactos pendientes con fecha de hoy.</span></div>`;
-        return;
-    }
-
-    const renderGroup = (title, items, tagText, totalPasos, isPriority = false) => {
+    const renderGroup = (title, items, tagText, totalPasos, isPriority = false, isMissed = false) => {
         if (items.length === 0) return '';
         items.sort((a, b) => String(a.client.cliente || '').localeCompare(String(b.client.cliente || '')));
+        const itemClass = isPriority ? 'is-priority' : (isMissed ? 'is-missed' : '');
+        const tagClass = (isPriority || isMissed) ? 'priority' : '';
         return `
-            <div style="font-size:10px; font-weight:800; letter-spacing:0.6px; color:${isPriority ? '#722227' : 'var(--am-muted)'}; margin:6px 0 2px 2px; display:flex; justify-content:space-between;">
+            <div style="font-size:10px; font-weight:800; letter-spacing:0.6px; color:${(isPriority || isMissed) ? '#722227' : 'var(--am-muted)'}; margin:6px 0 2px 2px; display:flex; justify-content:space-between;">
                 <span>${title}</span>
                 <span>(${items.length})</span>
             </div>
             ${items.map(({ client, realIndex }) => {
                 const pasoActual = Math.min((client.paso_actual || 0) + 1, totalPasos);
                 return `
-                    <button type="button" class="daily-goal-item ${isPriority ? 'is-priority' : ''}" onclick="window.openModal(${realIndex})">
+                    <button type="button" class="daily-goal-item ${itemClass}" onclick="window.openModal(${realIndex})">
                         <div class="dg-top">
-                            <span class="dg-tag ${isPriority ? 'priority' : ''}">${tagText}</span>
+                            <span class="dg-tag ${tagClass}">${tagText}</span>
                             <span class="dg-step">Paso ${pasoActual}/${totalPasos}</span>
                         </div>
                         <div class="dg-name">${client.cliente || 'Sin Nombre'}</div>
@@ -1070,11 +1145,36 @@ function renderDailyGoalSidebar() {
         `;
     };
 
-    listEl.innerHTML =
-        renderGroup('PRIORIDAD · REZAGADOS', grupos.rezagados, 'PRIORIDAD', 3, true) +
-        renderGroup('BASE ACTIVOS', grupos.activos, 'ACTIVOS', 6, false) +
-        renderGroup('PRIMER SERVICIO', grupos.primer, '1ER SERV.', 6, false) +
-        renderGroup('BASE INACTIVOS', grupos.inactivos, 'INACTIVO', 8, false);
+    // 1. Panel Objetivo de Hoy
+    const totalHoy = gruposHoy.rezagados.length + gruposHoy.activos.length + gruposHoy.primer.length + gruposHoy.inactivos.length;
+    countEl.textContent = totalHoy;
+
+    if (totalHoy === 0) {
+        listEl.innerHTML = `<div class="daily-goal-empty">¡Objetivo de hoy al día! ✅<br><span style="font-weight:400; color:var(--am-muted);">No quedan contactos pendientes con fecha de hoy.</span></div>`;
+    } else {
+        listEl.innerHTML =
+            renderGroup('PRIORIDAD · REZAGADOS', gruposHoy.rezagados, 'PRIORIDAD', 3, true, false) +
+            renderGroup('BASE ACTIVOS', gruposHoy.activos, 'ACTIVOS', 6, false, false) +
+            renderGroup('PRIMER SERVICIO', gruposHoy.primer, '1ER SERV.', 6, false, false) +
+            renderGroup('BASE INACTIVOS', gruposHoy.inactivos, 'INACTIVO', 8, false, false);
+    }
+
+    // 2. Panel No Contactados (Día Hábil Anterior)
+    if (missedListEl && missedCountEl) {
+        const totalAyer = gruposAyer.rezagados.length + gruposAyer.activos.length + gruposAyer.primer.length + gruposAyer.inactivos.length;
+        missedCountEl.textContent = totalAyer;
+        missedCountEl.classList.toggle('is-zero', totalAyer === 0);
+
+        if (totalAyer === 0) {
+            missedListEl.innerHTML = `<div class="daily-goal-empty">¡Sin rezago del ${ayerLabel}! ✅<br><span style="font-weight:400; color:var(--am-muted);">Se completaron todos los contactos del día hábil anterior.</span></div>`;
+        } else {
+            missedListEl.innerHTML =
+                renderGroup('PRIORIDAD · REZAGADOS', gruposAyer.rezagados, 'PRIORIDAD', 3, true, true) +
+                renderGroup('BASE ACTIVOS', gruposAyer.activos, 'ACTIVOS', 6, false, true) +
+                renderGroup('PRIMER SERVICIO', gruposAyer.primer, '1ER SERV.', 6, false, true) +
+                renderGroup('BASE INACTIVOS', gruposAyer.inactivos, 'INACTIVO', 8, false, true);
+        }
+    }
 }
 
 // =========================================================
@@ -1233,23 +1333,58 @@ function renderTable() {
     }
 
     if (activeTab !== 'papelera') {
+        const totalAsignados = baseData.length;
+        const totalReactivos = baseData.filter(isReactivoVisible).length;
+        const totalAgendados = baseData.filter(isCitadoPendiente).length;
+        const totalEfectivas = baseData.filter(d => d.contactado === 'CITA_EFECTIVA').length;
+        const totalProactivos = (activeTab === 'rezagados' || activeTab === 'inactivos')
+            ? 0
+            : baseData.filter(d => d.contactado === 'PROACTIVO' || d.contactado === 'PROACTIVO_CONFIRMADO').length;
+        const totalPerdidos = baseData.filter(d => d.contactado === 'PERDIDO').length;
+
+        const statTotalLabel = document.getElementById('stat-total-label');
         const statTotal = document.getElementById('stat-total');
-        if (statTotal) statTotal.textContent = baseData.length;
+        const metaBarWrap = document.getElementById('stat-meta-bar-wrap');
+        const metaBarFill = document.getElementById('stat-meta-bar-fill');
+
+        if (adminMode) {
+            if (statTotalLabel) statTotalLabel.textContent = 'TOTAL ASIGNADOS:';
+            if (statTotal) {
+                statTotal.textContent = totalAsignados;
+                statTotal.style.color = '';
+            }
+            if (metaBarWrap) metaBarWrap.classList.add('hidden');
+        } else {
+            const baseContactable = Math.max(0, totalAsignados - totalProactivos);
+            const alcancePct = baseContactable > 0 ? Math.min(100, (totalEfectivas / baseContactable) * 100) : 0;
+            const barColor = alcancePct >= 70 ? '#547a53' : (alcancePct >= 40 ? '#c98a1c' : '#722227');
+
+            if (statTotalLabel) statTotalLabel.textContent = 'ALCANCE DE META:';
+            if (statTotal) {
+                statTotal.textContent = `${alcancePct.toFixed(1)}%`;
+                statTotal.style.color = barColor;
+            }
+            if (metaBarWrap) metaBarWrap.classList.remove('hidden');
+            if (metaBarFill) {
+                metaBarFill.style.width = `${alcancePct.toFixed(1)}%`;
+                metaBarFill.style.backgroundColor = barColor;
+            }
+        }
 
         const statReact = document.getElementById('stat-reactivos');
-        if (statReact) statReact.textContent = baseData.filter(isReactivoVisible).length;
+        if (statReact) statReact.textContent = totalReactivos;
 
         const statAgen = document.getElementById('stat-agendados');
-        if (statAgen) statAgen.textContent = baseData.filter(isCitadoPendiente).length;
+        if (statAgen) statAgen.textContent = totalAgendados;
 
         const statEfec = document.getElementById('stat-efectivas');
-        if (statEfec) statEfec.textContent = baseData.filter(d => d.contactado === 'CITA_EFECTIVA').length;
+        if (statEfec) statEfec.textContent = totalEfectivas;
 
         const statPro = document.getElementById('stat-proactivos');
-        if (statPro) statPro.textContent = (activeTab === 'rezagados' || activeTab === 'inactivos') ? 0 : baseData.filter(d => d.contactado === 'PROACTIVO' || d.contactado === 'PROACTIVO_CONFIRMADO').length;
+        if (statPro) statPro.textContent = totalProactivos;
 
         const statPer = document.getElementById('stat-perdidos');
-        if (statPer) statPer.textContent = baseData.filter(d => d.contactado === 'PERDIDO').length;
+        if (statPer) statPer.textContent = totalPerdidos;
     }
 
     let dataToShow = [...baseData];
@@ -1301,36 +1436,36 @@ function renderTable() {
     }
 
     const thead = document.querySelector('.corp-table thead');
-    let mesHeader = (isAllMode && activeTab !== 'inactivos') ? '<th>MES</th>' : '';
+    let mesHeader = (isAllMode && activeTab !== 'inactivos') ? '<th class="col-mes">MES</th>' : '';
     let extraHeaders = '';
-    let dynamicDateCol = '<th>PRÓXIMO (6M)</th>';
-    let statusHeader = '<th>ESTATUS</th>';
-    let actionHeader = '<th style="text-align: right;">ACCIÓN</th>';
+    let dynamicDateCol = '<th class="col-fecha">PRÓXIMO (6M)</th>';
+    let statusHeader = '<th class="col-estatus">ESTATUS</th>';
+    let actionHeader = '<th class="col-accion" style="text-align: right;">ACCIÓN</th>';
 
     if (activeTab === 'primer' && currentFilter !== 'efectivas' && currentFilter !== 'perdidos') {
-        extraHeaders = '<th>VENDEDOR</th>';
+        extraHeaders = '<th class="col-extra">VENDEDOR</th>';
     } else if (currentFilter === 'proactivos' && activeTab === 'activos') {
-        extraHeaders = '<th>ASESOR</th>';
+        extraHeaders = '<th class="col-extra">ASESOR</th>';
     }
 
     if (activeTab === 'inactivos' && (currentFilter === 'reactivos' || currentFilter === 'all')) {
-        dynamicDateCol = '<th>PRÓXIMO CONTACTO</th>';
-        statusHeader = '<th>CICLO INACTIVO</th>';
+        dynamicDateCol = '<th class="col-fecha">PRÓXIMO CONTACTO</th>';
+        statusHeader = '<th class="col-estatus">CICLO INACTIVO</th>';
     } else if (currentFilter === 'proactivos') {
-        if (activeTab === 'primer') { dynamicDateCol = '<th style="color:#c98a1c;">FECHA FACTURA</th>'; statusHeader = ''; actionHeader = ''; }
-        else { dynamicDateCol = '<th>FECHA SERVICIO</th>'; }
+        if (activeTab === 'primer') { dynamicDateCol = '<th class="col-fecha" style="color:#c98a1c;">FECHA FACTURA</th>'; statusHeader = ''; actionHeader = ''; }
+        else { dynamicDateCol = '<th class="col-fecha">FECHA SERVICIO</th>'; }
     } else if (currentFilter === 'reactivos' || (activeTab === 'rezagados' && currentFilter === 'all')) {
-        dynamicDateCol = '<th>PRÓXIMO CONTACTO</th>';
+        dynamicDateCol = '<th class="col-fecha">PRÓXIMO CONTACTO</th>';
     } else if (currentFilter === 'agendados') {
-        dynamicDateCol = '<th>FECHA CITA</th>'; if (effectiveAdmin) extraHeaders += '<th>RETORNO</th>';
+        dynamicDateCol = '<th class="col-fecha">FECHA CITA</th>'; if (effectiveAdmin) extraHeaders += '<th class="col-extra">RETORNO</th>';
     } else if (currentFilter === 'efectivas') {
-        dynamicDateCol = '<th style="color:#547a53;">SERVICIO REALIZADO</th>';
-        statusHeader = '<th style="color:#547a53;">FECHA FACTURA</th>'; actionHeader = '';
+        dynamicDateCol = '<th class="col-fecha" style="color:#547a53;">SERVICIO REALIZADO</th>';
+        statusHeader = '<th class="col-estatus" style="color:#547a53;">FECHA FACTURA</th>'; actionHeader = '';
     } else if (currentFilter === 'perdidos') {
-        dynamicDateCol = '<th>MOTIVO PÉRDIDA</th>'; if (!effectiveAdmin) actionHeader = '';
+        dynamicDateCol = '<th class="col-fecha">MOTIVO PÉRDIDA</th>'; if (!effectiveAdmin) actionHeader = '';
     }
 
-    thead.innerHTML = `<tr>${mesHeader}<th>ORDEN / VIN</th><th>CLIENTE</th><th>TELÉFONO</th>${extraHeaders}<th>ÚLTIMO SERVICIO</th>${dynamicDateCol}${statusHeader}${actionHeader}</tr>`;
+    thead.innerHTML = `<tr>${mesHeader}<th class="col-orden">ORDEN / VIN</th><th class="col-cliente">CLIENTE</th><th class="col-tel">TELÉFONO</th>${extraHeaders}<th class="col-servicio">ÚLTIMO SERVICIO</th>${dynamicDateCol}${statusHeader}${actionHeader}</tr>`;
 
     if (dataToShow.length === 0) {
         tableBody.innerHTML = `<tr><td colspan="11" style="text-align:center; color:#6e655c; padding: 40px;">No hay registros en esta etapa.</td></tr>`;
@@ -1513,7 +1648,15 @@ window.returnToReactivo = async function(realIndex) {
 window.returnProactivoToReactivo = async function(realIndex) {
     if(confirm("¿Regresar este cliente Proactivo a PENDIENTES DE CITA?")) {
         const client = database[realIndex];
-        const updateObj = { agendo: 'NO', contactado: 'PENDIENTE', paso_actual: 0 };
+        const updateObj = {
+            agendo: 'NO',
+            contactado: 'PENDIENTE',
+            paso_actual: 0,
+            servicio_proactivo: null,
+            orden_proactivo: null,
+            fecha_proactivo: null,
+            asesor_proactivo: null
+        };
         await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
         Object.assign(client, updateObj);
         renderTable();
