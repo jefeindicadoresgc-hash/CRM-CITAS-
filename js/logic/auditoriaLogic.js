@@ -1,31 +1,32 @@
 // =====================================================================
 // ARCHIVO: /js/logic/auditoriaLogic.js
-// OBJETIVO: Auditor silencioso + Meta Diaria + Rezagados (+7, +15, +25)
+// OBJETIVO: Auditor silencioso + Meta Diaria + Persistencia diaria en localStorage
 // COLECCIÓN FIRESTORE: auditoria_citas / {YYYY-MM-DD}
 // =====================================================================
 import { doc, setDoc, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
-import { db } from '../config/firebaseConfig.js';
+import { db } from '../config/firebaseConfig.js?v=4.0';
+import {
+    esClienteRezagado,
+    esClienteCerradoOCitado,
+    getContactStepsCount,
+    getContactDateForStep,
+    esMismoDia,
+    toISODate
+} from '../utils/pipelineRules.js?v=4.0';
 
-//#region SECCIÓN 1: UTILIDADES DE FECHA Y MEMORIA DE SESIÓN
-const STORAGE_KEY = 'crm_auditor_session_v1';
-
-function getFechaHoyISO(now) {
-    const yyyy = now.getFullYear();
-    const mm = String(now.getMonth() + 1).padStart(2, '0');
-    const dd = String(now.getDate()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
-}
+//#region SECCIÓN 1: UTILIDADES DE FECHA Y MEMORIA DIARIA PERSISTENTE
+const STORAGE_KEY = 'crm_auditor_daily_v2';
 
 function getHoraStr(now) {
     return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
 }
 
-function getSessionState(fechaHoy) {
+function getDailyState(fechaHoy) {
     try {
-        const raw = sessionStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
             const parsed = JSON.parse(raw);
-            if (parsed.fecha === fechaHoy) return parsed;
+            if (parsed && parsed.fecha === fechaHoy) return parsed;
         }
     } catch (_) {}
     return {
@@ -36,69 +37,10 @@ function getSessionState(fechaHoy) {
     };
 }
 
-function saveSessionState(state) {
+function saveDailyState(state) {
     try {
-        sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (_) {}
-}
-
-function calcularFechaContactoEsperada(client, pasoEvaluado) {
-    if (!client) return null;
-
-    // 1. Base Inactivos: 8 contactos cada 15 días (+15 a +120) desde fecha_ingreso_inactivo
-    if (client.tab_type === 'inactivos') {
-        const diasSumar = [15, 30, 45, 60, 75, 90, 105, 120];
-        if (pasoEvaluado < 0 || pasoEvaluado >= diasSumar.length) return null;
-
-        let baseDate = null;
-        if (client.fecha_ingreso_inactivo && String(client.fecha_ingreso_inactivo).includes('-')) {
-            const [y, m, d] = String(client.fecha_ingreso_inactivo).split('-').map(Number);
-            baseDate = new Date(y, m - 1, d);
-        } else if (client.proximo_servicio && String(client.proximo_servicio).includes('/')) {
-            const p = String(client.proximo_servicio).split('/');
-            if (p.length === 3) baseDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
-        }
-        if (!baseDate || isNaN(baseDate.getTime())) return null;
-
-        baseDate.setDate(baseDate.getDate() + diasSumar[pasoEvaluado]);
-        if (baseDate.getDay() === 0) baseDate.setDate(baseDate.getDate() + 1);
-        baseDate.setHours(0, 0, 0, 0);
-        return baseDate;
-    }
-
-    // 2. Activos, Primer Servicio y Rezagados
-    if (!client.proximo_servicio || client.proximo_servicio === "Sin Fecha") return null;
-    const p = String(client.proximo_servicio).split('/');
-    if (p.length !== 3) return null;
-
-    const targetDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
-
-    if (client.es_rezagado || client.contactado === 'DEMORADO') {
-        const diasSumar = [7, 15, 25];
-        const daysToAdd = (pasoEvaluado >= 0 && pasoEvaluado < diasSumar.length) ? diasSumar[pasoEvaluado] : 25;
-        targetDate.setDate(targetDate.getDate() + daysToAdd);
-    } else {
-        const diasRestar = [45, 30, 21, 15, 11, 3, 0];
-        const daysToSub = (pasoEvaluado >= 0 && pasoEvaluado < diasRestar.length) ? diasRestar[pasoEvaluado] : 0;
-        targetDate.setDate(targetDate.getDate() - daysToSub);
-    }
-
-    // Si el contacto cae en domingo (0), se recorre automáticamente al lunes (+1 día)
-    if (targetDate.getDay() === 0) {
-        targetDate.setDate(targetDate.getDate() + 1);
-    }
-
-    targetDate.setHours(0, 0, 0, 0);
-    return targetDate;
-}
-
-function esMismoDia(fechaA, fechaB) {
-    if (!fechaA || !fechaB) return false;
-    return (
-        fechaA.getFullYear() === fechaB.getFullYear() &&
-        fechaA.getMonth() === fechaB.getMonth() &&
-        fechaA.getDate() === fechaB.getDate()
-    );
 }
 //#endregion
 
@@ -108,10 +50,9 @@ export async function registrarMetaDiariaSilenciosa(allDatabase) {
         if (!Array.isArray(allDatabase) || allDatabase.length === 0) return;
 
         const now = new Date();
-        const fechaHoy = getFechaHoyISO(now);
+        const fechaHoy = toISODate(now);
         const flagKey = `crm_meta_enviada_${fechaHoy}`;
 
-        // Candado: si ya se envió la meta en esta sesión, no vuelve a escribir en Firebase
         if (sessionStorage.getItem(flagKey) === '1') return;
 
         const hoyCero = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -119,21 +60,12 @@ export async function registrarMetaDiariaSilenciosa(allDatabase) {
 
         allDatabase.forEach((client) => {
             if (!client || client.tab_type === 'papelera') return;
-            if (
-                client.agendo === 'SI' ||
-                client.contactado === 'CITA_EFECTIVA' ||
-                client.contactado === 'PROACTIVO' ||
-                client.contactado === 'PROACTIVO_CONFIRMADO' ||
-                client.contactado === 'PERDIDO'
-            ) {
-                return;
-            }
+            if (esClienteCerradoOCitado(client)) return;
 
-            // Si es rezagado (>=3) o inactivo (>=8), ya cerró su ciclo
-            if ((client.es_rezagado || client.contactado === 'DEMORADO') && (client.paso_actual || 0) >= 3) return;
-            if (client.tab_type === 'inactivos' && (client.paso_actual || 0) >= 8) return;
+            const maxContactos = getContactStepsCount(client);
+            if ((client.paso_actual || 0) >= maxContactos) return;
 
-            const fechaEsperada = calcularFechaContactoEsperada(client, client.paso_actual || 0);
+            const fechaEsperada = getContactDateForStep(client, client.paso_actual || 0);
             if (esMismoDia(fechaEsperada, hoyCero)) {
                 const cid = client.firebaseId || client.vin;
                 if (cid) metaIds.push(cid);
@@ -162,17 +94,17 @@ export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPre
     try {
         const now = new Date();
         const ts = now.getTime();
-        const fechaHoy = getFechaHoyISO(now);
+        const fechaHoy = toISODate(now);
         const hora = getHoraStr(now);
         const hoyCero = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        const state = getSessionState(fechaHoy);
+        const state = getDailyState(fechaHoy);
 
         const alertasDetectadas = [];
         const vin = client.vin || 'N/D';
         const nombre = client.cliente || 'Sin Nombre';
         const clientId = client.firebaseId || vin;
 
-        const fechaEsperada = calcularFechaContactoEsperada(client, pasoPrevio);
+        const fechaEsperada = getContactDateForStep(client, pasoPrevio);
         const fueDeLaMetaHoy = esMismoDia(fechaEsperada, hoyCero);
 
         // 1. ALERTA RÁFAGA: menos de 45 segundos entre un cliente y otro
@@ -236,18 +168,16 @@ export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPre
             }
         }
 
-        // Actualizar memoria local de sesión
         state.lastTs = ts;
         state.touchedClients[clientId] = (state.touchedClients[clientId] || 0) + 1;
-        saveSessionState(state);
+        saveDailyState(state);
 
-        // Evento individual para bitácora unificada en main
         const evento = {
             hora,
             ts,
             cliente: nombre,
             vin,
-            tab: (client.es_rezagado || client.contactado === 'DEMORADO') ? 'rezagados' : (client.tab_type || 'activos'),
+            tab: esClienteRezagado(client) ? 'rezagados' : (client.tab_type || 'activos'),
             tipo: tipoAccion,
             paso: pasoPrevio + 1,
             comentario: comentario || '',
@@ -256,7 +186,6 @@ export async function registrarAuditoriaSilenciosa({ client, tipoAccion, pasoPre
             alertas_detalle: alertasDetectadas.map(a => a.detalle).join(' · ')
         };
 
-        // Payload atómico (0 lecturas, 1 escritura en auditoria_citas/{YYYY-MM-DD})
         const payload = {
             fecha: fechaHoy,
             ultima_actividad: hora,

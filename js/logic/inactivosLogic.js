@@ -2,6 +2,7 @@
 // ARCHIVO: /js/logic/inactivosLogic.js
 // OBJETIVO: Motor de filtrado local (Ventana de 1 a 3 Años). Exporta a Excel.
 // =====================================================================
+import { parseExcelDate, formatDateDDMMYYYY } from '../utils/pipelineRules.js?v=4.0';
 
 const readFileAsArrayBuffer = (file) => new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -35,20 +36,11 @@ export async function processMainBaseInactivos(file, targetTab, mesTrabajo) {
             rawData.forEach((row) => {
                 const cliente = String(row['NOMBRE DEL CLIENTE'] || row['CLIENTE'] || '').trim();
                 const vin = String(row['NUMERO DE SERIE'] || row['No. SERIE'] || row['VIN'] || '').trim();
-                const fecha = String(row['FECHA ENTREGA'] || row['FECHA'] || '').trim();
+                const fechaRaw = row['FECHA ENTREGA'] !== "" ? row['FECHA ENTREGA'] : row['FECHA'];
 
                 if (!cliente || !vin || cliente.toLowerCase().includes('totales') || cliente === "undefined") return;
 
-                let dateObj = null;
-                if (fecha && fecha !== "undefined") {
-                    if (fecha.includes('/')) {
-                        const p = fecha.split('/');
-                        dateObj = new Date(p[2].length === 2 ? "20"+p[2] : p[2], p[1]-1, p[0]);
-                    } else if (!isNaN(fecha)) {
-                        dateObj = new Date(Math.round((fecha - 25569)*86400*1000));
-                    }
-                }
-
+                const dateObj = parseExcelDate(fechaRaw);
                 if (!dateObj) return; // Si no hay fecha válida, se salta el registro
 
                 // ==========================================
@@ -61,7 +53,7 @@ export async function processMainBaseInactivos(file, targetTab, mesTrabajo) {
                 if (dateObj < limiteAntiguo) return;
 
                 // SI LLEGA AQUÍ: Está en el rango perfecto de 1 a 3 años
-                const fechaFacturaFormateada = `${String(dateObj.getDate()).padStart(2,'0')}/${String(dateObj.getMonth()+1).padStart(2,'0')}/${dateObj.getFullYear()}`;
+                const fechaFacturaFormateada = formatDateDDMMYYYY(dateObj);
                 
                 let mejorTelefono = String(row['CELULAR'] || row['TELÉFONO'] || row['TELEFONO'] || '').trim();
                 if (!mejorTelefono || mejorTelefono === "undefined") mejorTelefono = "Pendiente";

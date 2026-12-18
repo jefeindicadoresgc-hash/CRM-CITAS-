@@ -1490,3 +1490,891 @@ body, #main-screen, .modern-bg {
     background: #722227;
 }
 /* #endregion */
+
+
+/* #region SECCIÓN 13: CONTROLES EXTRA DEL MODAL, TOASTS, BADGES Y PRINT */
+.modal-tel-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.modal-mini-btn {
+    border: 1px solid var(--am-border);
+    background: #ffffff;
+    border-radius: 999px;
+    width: 24px;
+    height: 24px;
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.modal-mini-btn:hover {
+    border-color: var(--am-ink);
+    background: var(--am-soft-fill);
+    transform: translateY(-1px);
+}
+
+.timeline-note-input {
+    display: block;
+    width: 80%;
+    max-width: 450px;
+    margin: 0 auto 18px auto;
+    border-radius: 999px !important;
+    text-align: center;
+    font-size: 12px !important;
+    padding: 9px 16px !important;
+}
+
+.notif-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    margin-left: 5px;
+    border-radius: 999px;
+    background: #722227;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1;
+    vertical-align: middle;
+}
+
+.kpi-auto-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px;
+}
+
+.kpi-auto-item {
+    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid var(--am-border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.kpi-auto-item strong {
+    font-family: var(--font-serif);
+    font-size: 24px;
+    font-weight: 500;
+    line-height: 1.1;
+}
+
+.kpi-auto-item small {
+    font-size: 11px;
+    color: var(--am-muted);
+}
+
+.kpi-def-details summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 11px;
+    color: var(--am-ink);
+}
+
+.kpi-def-history {
+    margin-top: 6px;
+    padding: 8px 10px;
+    background: #ffffff;
+    border: 1px solid var(--am-border);
+    border-radius: 8px;
+    max-height: 140px;
+    overflow-y: auto;
+    font-size: 11px;
+    color: var(--am-muted);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.kpi-alert-details {
+    position: relative;
+}
+
+.kpi-alert-list {
+    margin-top: 6px;
+    padding: 8px 10px;
+    background: #ffffff;
+    border: 1px solid rgba(114, 34, 39, 0.25);
+    border-radius: 10px;
+    min-width: 240px;
+    max-height: 170px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    text-align: left;
+}
+
+.kpi-alert-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 11px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid rgba(84, 74, 63, 0.1);
+}
+
+.kpi-alert-row:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+}
+
+.kpi-alert-row small {
+    color: var(--am-muted);
+    font-size: 10px;
+}
+
+.kpi-alert-chip {
+    display: inline-block;
+    align-self: flex-start;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(114, 34, 39, 0.12);
+    color: #722227;
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+}
+
+.crm-toast-container {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 2500;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+    max-width: 380px;
+}
+
+.crm-toast {
+    pointer-events: auto;
+    background: var(--am-ink);
+    color: #f7f5f0;
+    padding: 11px 16px;
+    border-radius: 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    box-shadow: 0 14px 32px rgba(35, 31, 28, 0.24);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    opacity: 0;
+    transform: translateY(10px);
+    transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.crm-toast.show {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.crm-toast-success { background: #365235; }
+.crm-toast-warn { background: #8c5d11; }
+.crm-toast-error { background: #722227; }
+
+@media print {
+    .solid-navbar, .tabs-container, #upload-panel, .daily-goals-dock, .kpi-controls, .crm-toast-container {
+        display: none !important;
+    }
+    body, #main-screen, .modern-bg {
+        background: #ffffff !important;
+    }
+    .workspace-layout {
+        display: block !important;
+        padding: 0 !important;
+        margin: 0 !important;
+    }
+    #kpi-admin-section, .kpi-panel-block, .kpi-card {
+        box-shadow: none !important;
+        break-inside: avoid;
+    }
+}
+/* #endregion */
+
+
+/* #region SECCIÓN 14: MASCOTA TORTUGA LEPA EN CRM-CITAS (60 FPS · ANIMACIONES) */
+.lepa-crm-root {
+    position: fixed;
+    left: 16px;
+    bottom: 14px;
+    z-index: 950;
+    pointer-events: none;
+}
+
+.lepa-crm-actor {
+    position: relative;
+    width: 92px;
+    height: 102px;
+    transform: translateY(130px);
+    opacity: 0;
+    transition: transform 0.48s cubic-bezier(0.22, 1.18, 0.36, 1), opacity 0.25s ease;
+    pointer-events: none;
+}
+
+.lepa-crm-actor.visible {
+    transform: translateY(0);
+    opacity: 1;
+}
+
+.lepa-crm-personaje {
+    position: relative;
+    width: 92px;
+    height: 102px;
+    border: none;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: flex-end;
+    justify-content: center;
+    filter: drop-shadow(0 8px 14px rgba(35, 31, 28, 0.18));
+    transition: transform 0.2s ease;
+}
+
+.lepa-crm-personaje:hover {
+    transform: translateY(-3px);
+}
+
+.lepa-crm-llamador {
+    position: fixed;
+    left: 16px;
+    bottom: 6px;
+    border: none;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+    pointer-events: none;
+    transform: translateY(42px);
+    opacity: 0;
+    transition: transform 0.35s cubic-bezier(0.22, 1.2, 0.36, 1), opacity 0.25s ease;
+    filter: drop-shadow(0 5px 10px rgba(35, 31, 28, 0.2));
+}
+
+.lepa-crm-llamador.visible {
+    transform: translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.lepa-crm-llamador.visible:hover {
+    transform: translateY(-4px);
+}
+
+.lepa-crm-llamador.tiene-alerta {
+    animation: lepa-crm-brinco 1.5s ease-in-out infinite;
+}
+
+.lepa-crm-badge {
+    position: absolute;
+    top: 0;
+    right: 0;
+    min-width: 19px;
+    height: 19px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #722227;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 6px rgba(114, 34, 39, 0.35);
+}
+
+.lepa-crm-globo {
+    position: absolute;
+    bottom: 106px;
+    left: 0;
+    width: max-content;
+    max-width: min(330px, calc(100vw - 32px));
+    background: #fcfbf8;
+    border: 2px solid var(--am-ink);
+    border-radius: 16px;
+    padding: 11px 13px;
+    box-shadow: 0 14px 32px rgba(35, 31, 28, 0.18);
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.lepa-crm-globo::before {
+    content: "";
+    position: absolute;
+    bottom: -10px;
+    left: 34px;
+    border-width: 10px 8px 0 8px;
+    border-style: solid;
+    border-color: var(--am-ink) transparent transparent transparent;
+}
+
+.lepa-crm-globo::after {
+    content: "";
+    position: absolute;
+    bottom: -7px;
+    left: 36px;
+    border-width: 8px 6px 0 6px;
+    border-style: solid;
+    border-color: #fcfbf8 transparent transparent transparent;
+}
+
+.lepa-crm-globo.urgente {
+    border-color: #722227;
+    background: #fff9f8;
+}
+
+.lepa-crm-globo.urgente::before {
+    border-color: #722227 transparent transparent transparent;
+}
+
+.lepa-crm-globo.urgente::after {
+    border-color: #fff9f8 transparent transparent transparent;
+}
+
+.lepa-crm-globo.oculto,
+.lepa-crm-panel.oculto,
+.lepa-crm-body.oculto {
+    display: none !important;
+}
+
+.lepa-crm-globo-txt {
+    font-size: 12px;
+    line-height: 1.42;
+    color: var(--am-ink);
+}
+
+.lepa-crm-globo-acciones {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.lepa-crm-btn-accion {
+    border: 1px solid var(--am-ink);
+    background: var(--am-ink);
+    color: #f7f5f0;
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.lepa-crm-btn-mini,
+.lepa-crm-btn-cerrar {
+    border: 1px solid var(--am-border);
+    background: #ffffff;
+    color: var(--am-ink);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.lepa-crm-btn-cerrar:hover {
+    background: var(--am-ink);
+    color: #f7f5f0;
+}
+
+.lepa-crm-panel {
+    position: fixed;
+    left: 16px;
+    bottom: 124px;
+    width: min(350px, calc(100vw - 32px));
+    max-height: 70vh;
+    background: #f8f6f1;
+    border: 1px solid rgba(84, 74, 63, 0.25);
+    border-radius: 20px;
+    padding: 13px;
+    box-shadow: 0 20px 44px rgba(35, 31, 28, 0.22);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    pointer-events: auto;
+    z-index: 960;
+}
+
+.lepa-crm-panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 9px;
+    border-bottom: 1px solid var(--am-border);
+}
+
+.lepa-crm-head-id {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+}
+
+.lepa-crm-head-av {
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 1px solid var(--am-border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.lepa-crm-head-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 14px;
+}
+
+.lepa-crm-pill {
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.7px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #547a53;
+    color: #ffffff;
+}
+
+.lepa-crm-head-sub {
+    font-size: 10.5px;
+    color: var(--am-muted);
+    margin-top: 1px;
+}
+
+.lepa-crm-x {
+    background: none;
+    border: none;
+    font-size: 16px;
+    color: var(--am-muted);
+    cursor: pointer;
+    padding: 4px 6px;
+}
+
+.lepa-crm-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+    margin: 9px 0;
+}
+
+.lepa-crm-tab {
+    border: 1px solid var(--am-border);
+    background: rgba(255, 255, 255, 0.7);
+    color: var(--am-muted);
+    border-radius: 999px;
+    padding: 6px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.lepa-crm-tab.activo {
+    background: var(--am-ink);
+    color: #f7f5f0;
+    border-color: var(--am-ink);
+}
+
+.lepa-crm-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    min-height: 0;
+}
+
+.lepa-crm-chat-box {
+    max-height: 210px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding-right: 2px;
+}
+
+.lepa-crm-msg {
+    font-size: 11.5px;
+    line-height: 1.4;
+    padding: 8px 10px;
+    border-radius: 12px;
+    max-width: 95%;
+}
+
+.lepa-crm-msg.ia {
+    background: #ffffff;
+    border: 1px solid var(--am-border);
+    display: flex;
+    gap: 7px;
+    align-items: flex-start;
+    align-self: flex-start;
+}
+
+.lepa-crm-msg.yo {
+    background: var(--am-ink);
+    color: #f7f5f0;
+    align-self: flex-end;
+}
+
+.lepa-crm-msg-av {
+    flex-shrink: 0;
+}
+
+.lepa-crm-inline-btn {
+    margin-top: 6px;
+    border: 1px solid var(--am-ink);
+    background: var(--am-ink);
+    color: #f7f5f0;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 10.5px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.lepa-crm-chips, .lepa-crm-demo-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.lepa-crm-chip {
+    border: 1px solid var(--am-border);
+    background: #ffffff;
+    color: var(--am-ink);
+    border-radius: 999px;
+    padding: 4px 9px;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.lepa-crm-chip:hover {
+    border-color: var(--am-ink);
+    background: var(--am-soft-fill);
+}
+
+.lepa-crm-form {
+    display: flex;
+    gap: 6px;
+}
+
+.lepa-crm-input {
+    flex: 1;
+    border: 1px solid var(--am-border);
+    border-radius: 999px;
+    padding: 7px 12px;
+    font-size: 11.5px;
+    background: #ffffff;
+    outline: none;
+}
+
+.lepa-crm-send {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: none;
+    background: var(--am-ink);
+    color: #f7f5f0;
+    cursor: pointer;
+    font-size: 12px;
+}
+
+.lepa-crm-stat-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 7px;
+    margin-bottom: 8px;
+}
+
+.lepa-crm-stat {
+    background: #ffffff;
+    border: 1px solid var(--am-border);
+    border-radius: 11px;
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.lepa-crm-stat span {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--am-muted);
+    text-transform: uppercase;
+}
+
+.lepa-crm-stat strong {
+    font-family: var(--font-serif);
+    font-size: 22px;
+    color: var(--am-ink);
+}
+
+.lepa-crm-stat.is-prio strong {
+    color: #722227;
+}
+
+.lepa-crm-fullbtn {
+    width: 100%;
+    text-align: center;
+}
+
+.lepa-crm-ok {
+    text-align: center;
+    padding: 12px;
+    border-radius: 11px;
+    background: rgba(84, 122, 83, 0.1);
+    color: #365235;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.lepa-crm-bloque {
+    background: #ffffff;
+    border: 1px solid var(--am-border);
+    border-radius: 12px;
+    padding: 10px;
+}
+
+.lepa-crm-label {
+    display: block;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: var(--am-muted);
+    margin-bottom: 7px;
+}
+
+.lepa-crm-paletas {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+}
+
+.lepa-crm-paleta-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 10px;
+    border: 1px solid var(--am-border);
+    background: #fcfbf8;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.lepa-crm-paleta-btn.activo {
+    border-color: var(--am-ink);
+    background: rgba(35, 31, 28, 0.08);
+}
+
+/* Animaciones SVG compartidas de la Tortuga con Anteojos */
+.lepa-cuerpo-wrap { transform-origin: 60px 112px; animation: lepa-respirar 3.2s ease-in-out infinite; }
+.lepa-ojos-parpadeo { transform-origin: 60px 50px; animation: lepa-parpadeo 4.8s ease-in-out infinite; }
+.lepa-cola { transform-origin: 88px 94px; animation: lepa-cola-mover 2.4s ease-in-out infinite; }
+.lepa-pata-izq { transform-origin: 44px 106px; }
+.lepa-pata-der { transform-origin: 76px 106px; }
+.lepa-brazo-der { transform-origin: 82px 82px; }
+.lepa-lentes { transform-origin: 60px 50px; }
+.lepa-lentes-ladeados { animation: lepa-lentes-ladeo 2.4s ease-in-out infinite; }
+.lepa-lentes-bajados { animation: lepa-lentes-bajar 1.9s ease-in-out infinite; }
+.lepa-mood-molesta .lepa-pata-der { animation: lepa-pata-impaciente 0.55s ease-in-out infinite; }
+.lepa-gota { transform-origin: 96px 32px; animation: lepa-gota-caer 1.6s ease-in-out infinite; }
+.lepa-mood-enojada .lepa-cuerpo-wrap { animation: lepa-enojo-temblor 0.42s ease-in-out infinite; }
+.lepa-mood-enojada .lepa-brazo-der { animation: lepa-brazo-aventar 2.2s ease-in-out infinite; }
+.lepa-mood-enojada .lepa-pata-izq { animation: lepa-pata-impaciente 0.36s ease-in-out infinite; }
+.lepa-lentes-voladores { transform-origin: 60px 50px; animation: lepa-aventar-lentes 2.2s cubic-bezier(0.22, 0.9, 0.36, 1) infinite; }
+.lepa-vapor { transform-origin: 60px 22px; animation: lepa-vapor-subir 1.2s ease-out infinite; }
+.lepa-vena { transform-origin: 85px 35px; animation: lepa-pulso-excl 0.45s ease-in-out infinite; }
+.lepa-mood-chiste .lepa-cuerpo-wrap { animation: lepa-risa-rebote 0.55s ease-in-out infinite; }
+.lepa-risa-fx { transform-origin: 98px 22px; animation: lepa-pulso-excl 0.6s ease-in-out infinite; }
+
+@keyframes lepa-respirar { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.02, 0.975); } }
+@keyframes lepa-parpadeo { 0%, 91%, 100% { transform: scaleY(1); } 95% { transform: scaleY(0.1); } }
+@keyframes lepa-cola-mover { 0%, 100% { transform: rotate(-6deg); } 50% { transform: rotate(8deg); } }
+@keyframes lepa-crm-brinco { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@keyframes lepa-pulso-excl { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.18); } }
+@keyframes lepa-lentes-ladeo { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(2.5deg); } }
+@keyframes lepa-lentes-bajar { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(2.8px); } }
+@keyframes lepa-pata-impaciente { 0%, 100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(-4px) rotate(-10deg); } }
+@keyframes lepa-gota-caer { 0%, 100% { transform: translateY(0); opacity: 0.9; } 65% { transform: translateY(6px); opacity: 1; } }
+@keyframes lepa-enojo-temblor { 0%, 100% { transform: translateX(0) rotate(0deg); } 25% { transform: translateX(-2px) rotate(-2deg); } 75% { transform: translateX(2px) rotate(2deg); } }
+@keyframes lepa-brazo-aventar { 0%, 15% { transform: rotate(0deg); } 30% { transform: rotate(-145deg); } 55% { transform: rotate(-120deg); } 85%, 100% { transform: rotate(0deg); } }
+@keyframes lepa-aventar-lentes {
+    0%, 18% { transform: translate(0px, 0px) rotate(0deg); opacity: 1; }
+    36% { transform: translate(16px, -28px) rotate(135deg); opacity: 1; }
+    58% { transform: translate(24px, -36px) rotate(290deg); opacity: 0.95; }
+    78% { transform: translate(8px, -10px) rotate(355deg); opacity: 1; }
+    92%, 100% { transform: translate(0px, 0px) rotate(360deg); opacity: 1; }
+}
+@keyframes lepa-vapor-subir { 0% { transform: translateY(4px) scale(0.7); opacity: 0; } 35% { opacity: 0.95; } 100% { transform: translateY(-10px) scale(1.12); opacity: 0; } }
+@keyframes lepa-risa-rebote { 0%, 100% { transform: translateY(0) scale(1, 1); } 50% { transform: translateY(-4px) scale(1.03, 0.97); } }
+
+@media print {
+    #lepaCrmRoot { display: none !important; }
+}
+/* #endregion */
+
+
+/* #region SECCIÓN 15: RETRATO REALISTA TORTUGAS TABASQUEÑAS + GOOGLE LINK */
+.lepa-tortuga-real {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    overflow: visible;
+    flex-shrink: 0;
+}
+
+.lepa-tortuga-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 50%;
+    border: 2.5px solid var(--t-ring, #6c4e32);
+    background: #f8f6f1;
+    box-shadow: 0 6px 16px rgba(35, 31, 28, 0.18);
+    display: block;
+    transition: transform 0.25s ease, border-color 0.25s ease, filter 0.25s ease;
+}
+
+.lepa-tortuga-real.is-full .lepa-tortuga-img {
+    animation: lepa-respirar 3.2s ease-in-out infinite;
+}
+
+.lepa-tortuga-real.lepa-mood-atenta .lepa-tortuga-img {
+    border-color: #c98a1c;
+    transform: rotate(-4deg);
+}
+
+.lepa-tortuga-real.lepa-mood-molesta .lepa-tortuga-img {
+    border-color: #b45309;
+    filter: saturate(1.12) contrast(1.06);
+    animation: lepa-pata-impaciente 0.65s ease-in-out infinite;
+}
+
+.lepa-tortuga-real.lepa-mood-enojada .lepa-tortuga-img {
+    border-color: #b82525;
+    box-shadow: 0 0 0 4px rgba(184, 37, 37, 0.2), 0 8px 18px rgba(184, 37, 37, 0.28);
+    filter: saturate(1.22) contrast(1.08);
+    animation: lepa-enojo-temblor 0.36s ease-in-out infinite !important;
+}
+
+.lepa-tortuga-real.lepa-mood-chiste .lepa-tortuga-img {
+    border-color: #c98a1c;
+    animation: lepa-risa-rebote 0.55s ease-in-out infinite !important;
+}
+
+.lepa-tortuga-real.lepa-mood-exito .lepa-tortuga-img,
+.lepa-tortuga-real.lepa-mood-saludar .lepa-tortuga-img {
+    border-color: #547a53;
+}
+
+.lepa-fx-overlay {
+    position: absolute;
+    inset: -10px;
+    width: calc(100% + 20px);
+    height: calc(100% + 20px);
+    pointer-events: none;
+    overflow: visible;
+}
+
+.lepa-google-link {
+    display: inline-block;
+    margin-top: 5px;
+    color: #0369a1;
+    font-weight: 700;
+    text-decoration: underline;
+}
+/* #endregion */
+
+
+/* #region SECCIÓN 16: ANIMACIONES SQUIRTLE-LEPA (SAXOFÓN, RUBIK, DORMIR, MALDAD Y CAMINAR EN CRM) */
+.lepa-crm-escenario {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 12px;
+    height: 112px;
+    pointer-events: none;
+    z-index: 950;
+    overflow: visible;
+}
+
+.lepa-crm-actor {
+    position: absolute;
+    left: 16px;
+    bottom: 0;
+    will-change: transform;
+}
+
+.lepa-crm-actor.transicion-suave {
+    transition: transform 0.48s cubic-bezier(0.22, 1.18, 0.36, 1), opacity 0.25s ease;
+}
+
+.lepa-crm-personaje.mirando-izq .lepa-svg-caricatura {
+    transform: scaleX(-1);
+}
+
+.lepa-crm-personaje.caminando .lepa-cuerpo-wrap { animation: lepa-caminar-rebote 0.44s ease-in-out infinite; }
+.lepa-crm-personaje.caminando .lepa-pata-izq { animation: lepa-paso-izq 0.44s ease-in-out infinite; }
+.lepa-crm-personaje.caminando .lepa-pata-der { animation: lepa-paso-der 0.44s ease-in-out infinite; }
+
+.lepa-mood-sax .lepa-cuerpo-wrap { transform-origin: 60px 115px; animation: lepa-sax-baile 0.56s ease-in-out infinite !important; }
+.lepa-mood-sax .lepa-cabeza { transform-origin: 60px 68px; animation: lepa-sax-cabeza 0.56s ease-in-out infinite !important; }
+.lepa-saxofon { transform-origin: 84px 86px; animation: lepa-sax-instrumento 0.56s ease-in-out infinite; }
+.lepa-notas-sax { transform-origin: 95px 34px; animation: lepa-notas-flotar 1.3s ease-in-out infinite; }
+.lepa-rubik { transform-origin: 60px 94px; animation: lepa-rubik-girar 1.8s ease-in-out infinite; }
+.lepa-mood-rubik .lepa-cabeza { transform-origin: 60px 68px; animation: lepa-cabeza-saludo 1.6s ease-in-out infinite; }
+.lepa-mood-dormida .lepa-cuerpo-wrap { animation: lepa-dormir-respirar 3.4s ease-in-out infinite !important; }
+.lepa-zzz { transform-origin: 96px 24px; animation: lepa-zzz-flotar 2.2s ease-in-out infinite; }
+.lepa-mood-maldad .lepa-cuerpo-wrap { animation: lepa-risa-rebote 0.42s ease-in-out infinite !important; }
+
+.lepa-hueco-mordido {
+    display: inline-block;
+    border-bottom: 2px dashed #c98a1c;
+    background: rgba(201, 138, 28, 0.14);
+    border-radius: 4px;
+    padding: 0 2px;
+}
+
+@keyframes lepa-caminar-rebote { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-5px) rotate(2deg); } }
+@keyframes lepa-paso-izq { 0%, 100% { transform: translateY(0) rotate(-18deg); } 50% { transform: translateY(-5px) rotate(18deg); } }
+@keyframes lepa-paso-der { 0%, 100% { transform: translateY(-5px) rotate(18deg); } 50% { transform: translateY(0) rotate(-18deg); } }
+@keyframes lepa-cabeza-saludo { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } }
+@keyframes lepa-sax-baile {
+    0%, 100% { transform: rotate(-6deg) translateY(0) scale(1, 1); }
+    25% { transform: rotate(8deg) translateY(-5px) scale(1.03, 0.97); }
+    50% { transform: rotate(-4deg) translateY(0) scale(0.99, 1.02); }
+    75% { transform: rotate(10deg) translateY(-6px) scale(1.04, 0.96); }
+}
+@keyframes lepa-sax-cabeza { 0%, 100% { transform: rotate(-7deg); } 50% { transform: rotate(9deg) translateY(-2px); } }
+@keyframes lepa-sax-instrumento { 0%, 100% { transform: rotate(-5deg) translateY(0); } 50% { transform: rotate(7deg) translateY(-3px); } }
+@keyframes lepa-notas-flotar { 0% { transform: translateY(6px) scale(0.85); opacity: 0.25; } 50% { transform: translateY(-6px) scale(1.08); opacity: 1; } 100% { transform: translateY(-14px) scale(0.95); opacity: 0.2; } }
+@keyframes lepa-rubik-girar { 0%, 100% { transform: rotate(-8deg) scale(1); } 35% { transform: rotate(12deg) scale(1.06); } 70% { transform: rotate(-5deg) scale(0.97); } }
+@keyframes lepa-dormir-respirar { 0%, 100% { transform: scale(1, 0.97) translateY(2px); } 50% { transform: scale(1.04, 0.93) translateY(4px); } }
+@keyframes lepa-zzz-flotar { 0% { transform: translate(0, 5px) scale(0.85); opacity: 0.3; } 50% { transform: translate(3px, -5px) scale(1.05); opacity: 1; } 100% { transform: translate(6px, -13px) scale(0.95); opacity: 0.15; } }
+/* #endregion */

@@ -2,6 +2,13 @@
 // ARCHIVO: /js/logic/activosLogic.js
 // OBJETIVO: Motores de procesamiento Excel para la Base Inteligente
 // =====================================================================
+import {
+    parseExcelDate,
+    formatDateDDMMYYYY,
+    formatLogTimestamp,
+    esClienteRezagado,
+    getFinalStepIndex
+} from '../utils/pipelineRules.js?v=4.0';
 
 const readFileAsArrayBuffer = (file) => new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -9,68 +16,6 @@ const readFileAsArrayBuffer = (file) => new Promise((resolve, reject) => {
     reader.onerror = (e) => reject(e);
     reader.readAsArrayBuffer(file);
 });
-
-function parseExcelDate(val) {
-    if (val === null || val === undefined || val === "") return null;
-
-    if (val instanceof Date && !isNaN(val.getTime())) {
-        return new Date(val.getFullYear(), val.getMonth(), val.getDate());
-    }
-
-    // Caso 1: Número serial de Excel — en UTC para evitar desfase de día en UTC-6
-    if (typeof val === 'number' || (!isNaN(val) && String(val).trim() !== "" && !String(val).includes('/') && !String(val).includes('-'))) {
-        const serial = Number(val);
-        if (serial > 20000) {
-            const utc = new Date(Date.UTC(1899, 11, 30) + Math.round(serial) * 86400000);
-            return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
-        }
-    }
-
-    const str = String(val).trim();
-    if (!str || str === "undefined") return null;
-
-    // Caso 2: Formato YYYY-MM-DD
-    if (str.includes('-')) {
-        const p = str.split(' ')[0].split('-');
-        if (p.length === 3 && p[0].length === 4) {
-            const y = parseInt(p[0], 10);
-            const m = parseInt(p[1], 10);
-            const d = parseInt(p[2], 10);
-            if (!isNaN(y) && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-                const dt = new Date(y, m - 1, d);
-                if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) return dt;
-            }
-        }
-    }
-
-    // Caso 3: Formato DD/MM/YYYY (o MM/DD/YYYY si el segundo número > 12)
-    if (str.includes('/')) {
-        const p = str.split(' ')[0].split('/');
-        if (p.length === 3) {
-            let p0 = parseInt(p[0], 10);
-            let p1 = parseInt(p[1], 10);
-            let y = p[2].length === 2 ? parseInt("20" + p[2], 10) : parseInt(p[2], 10);
-            let d = p0;
-            let m = p1;
-            if (p1 > 12 && p0 <= 12) {
-                m = p0;
-                d = p1;
-            }
-            if (!isNaN(y) && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-                const dt = new Date(y, m - 1, d);
-                if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) return dt;
-            }
-        }
-    }
-    return null;
-}
-
-function formatDateDDMMYYYY(dateObj) {
-    if (!dateObj || isNaN(dateObj.getTime())) return "Sin Fecha";
-    const dd = String(dateObj.getDate()).padStart(2, '0');
-    const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
-    return `${dd}/${mm}/${dateObj.getFullYear()}`;
-}
 
 //#region SECCIÓN 1: PROCESAMIENTO DE LA BASE INICIAL (Opción 1)
 export async function processMainBaseActivos(file, targetTab, mesTrabajo) {
@@ -365,7 +310,7 @@ export async function markEffectiveAppointments(fileFacturas, filesAsesores, cur
                     const fechaFactura = dataServicio.fechaObj || parseExcelDate(dataServicio.fecha_factura);
                     const fechaProxServicio = parseExcelDate(client.proximo_servicio);
 
-                    const esRezagado = Boolean(client.es_rezagado || client.contactado === 'DEMORADO');
+                    const esRezagado = esClienteRezagado(client);
                     const esInactivo = client.tab_type === 'inactivos';
 
                     // Corte individual: 45 días antes de su propio proximo_servicio (solo Activos y Primer Servicio no rezagados)
@@ -387,12 +332,18 @@ export async function markEffectiveAppointments(fileFacturas, filesAsesores, cur
                         ? 'inactivos'
                         : (esRezagado ? 'rezagados' : (client.tab_type === 'primer' ? 'primer' : 'activos'));
 
+                    const fechaLog = formatLogTimestamp(new Date());
+                    const logMsg = `${fechaLog} | ${estatusFinal} CONFIRMADA POR TALLER (${fechaPrint}): ${mejorServicio}.`;
+
                     verifiedRecords.push({
                         firebaseId: client.firebaseId,
                         seccion,
-                        servicio_realizado: mejorServicio, 
+                        servicio_realizado: mejorServicio,
                         fecha_factura_efectiva: fechaPrint,
                         contactado: estatusFinal,
+                        paso_actual: getFinalStepIndex(client),
+                        motivo_pausa: '',
+                        logMsg,
                         limpiarProactivo: estatusFinal === 'CITA_EFECTIVA' && Boolean(client.servicio_proactivo || client.orden_proactivo)
                     });
                 }
@@ -488,8 +439,7 @@ export async function confirmPrepikingAppointments(file, allDatabase) {
                 const citaInfo = mapVinToCita.get(dbVin);
                 if (!citaInfo || !client.firebaseId) return;
 
-                const esRezagado = Boolean(client.es_rezagado || client.contactado === 'DEMORADO');
-                const finalStep = esRezagado ? 3 : (client.tab_type === 'inactivos' ? 8 : 6);
+                const finalStep = getFinalStepIndex(client);
 
                 // CASO A: Cliente aún NO estaba citado -> Confirmar nueva cita
                 if (client.agendo !== 'SI') {
@@ -500,9 +450,11 @@ export async function confirmPrepikingAppointments(file, allDatabase) {
                         client,
                         firebaseId: client.firebaseId,
                         esReprogramacion: false,
+                        logMsg,
                         data: {
                             agendo: 'SI',
                             contactado: 'PENDIENTE',
+                            paso_previo_cita: Math.min(client.paso_actual || 0, Math.max(0, finalStep - 1)),
                             paso_actual: finalStep,
                             fecha_cita: citaInfo.fechaISO,
                             llamadas: nuevasLlamadas
@@ -519,6 +471,7 @@ export async function confirmPrepikingAppointments(file, allDatabase) {
                         client,
                         firebaseId: client.firebaseId,
                         esReprogramacion: true,
+                        logMsg,
                         data: {
                             fecha_cita: citaInfo.fechaISO,
                             reprogramaciones: reprogCount,

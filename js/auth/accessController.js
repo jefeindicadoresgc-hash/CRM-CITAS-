@@ -81,7 +81,13 @@ export function initAuth(syncCallback, renderCallback) {
             setTimeout(() => {
                 localStorage.removeItem('crmLoginDate');
                 localStorage.removeItem('pokeLoginDate');
-                location.reload();
+                const vinoDePrepiking = Boolean(sessionStorage.getItem('crm_from_prepiking')) || /\/crm\//i.test(window.location.pathname);
+                sessionStorage.removeItem('crm_from_prepiking');
+                if (vinoDePrepiking) {
+                    window.location.href = '../index.html';
+                } else {
+                    location.reload();
+                }
             }, 480);
         });
     }
@@ -105,7 +111,15 @@ export function initAuth(syncCallback, renderCallback) {
 
 function checkDailyLogin(syncCallback) {
     const today = new Date().toLocaleDateString();
-    if (localStorage.getItem('crmLoginDate') === today || localStorage.getItem('pokeLoginDate') === today) {
+    const desdePrepiking = Boolean(sessionStorage.getItem('crm_from_prepiking'));
+    const enSubcarpetaCrm = /\/crm\//i.test(window.location.pathname);
+    const btnVolver = document.getElementById('btn-back-prepiking');
+    if (btnVolver && (desdePrepiking || enSubcarpetaCrm)) {
+        btnVolver.classList.remove('hidden');
+    }
+
+    if (desdePrepiking || localStorage.getItem('crmLoginDate') === today || localStorage.getItem('pokeLoginDate') === today) {
+        localStorage.setItem('crmLoginDate', today);
         document.getElementById('login-screen').classList.add('hidden');
         document.getElementById('main-screen').classList.remove('hidden');
         syncCallback();

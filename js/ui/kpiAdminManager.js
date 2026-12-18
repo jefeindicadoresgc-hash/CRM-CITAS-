@@ -4,7 +4,8 @@
 // OPTIMIZACIÓN: Lecturas bajo demanda con caché en RAM
 // =====================================================================
 import { doc, getDoc, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
-import { db } from '../config/firebaseConfig.js';
+import { db } from '../config/firebaseConfig.js?v=4.0';
+import { esClienteRezagado, toISODate, escapeHtml } from '../utils/pipelineRules.js?v=4.0';
 
 //#region SECCIÓN 1: ESTADO, CACHÉ EN RAM Y UTILIDADES DE FECHA
 const auditCache = new Map(); // Cachea auditoria_citas/{YYYY-MM-DD} en RAM
@@ -13,13 +14,6 @@ let kpiViewMode = 'semana';   // 'semana' | 'mes'
 let weekOffset = 0;           // 0 = semana actual, -1 = anterior, etc.
 let dbRef = [];
 let currentMesFiltro = '';
-
-function toISODate(d) {
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
-}
 
 function formatShortDate(iso) {
     const [y, m, d] = iso.split('-');
@@ -174,12 +168,13 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
 
     const filasDiarias = auditRows.map(({ iso, data }) => {
         if (!data) {
-            return { iso, activo: false, meta: 0, metaDone: 0, pctMeta: 0, gestiones: 0, citas: 0, perdidos: 0, alertas: 0, avgMs: 0, first: '-', last: '-' };
+            return { iso, activo: false, meta: 0, metaDone: 0, pctMeta: 0, gestiones: 0, citas: 0, perdidos: 0, alertas: 0, alertasLista: [], avgMs: 0, first: '-', last: '-' };
         }
         const gestiones = data.total_gestiones || 0;
         const citas = data.citas_agendadas || 0;
         const perdidos = data.perdidos || 0;
         const alertas = data.total_alertas || 0;
+        const alertasLista = Array.isArray(data.alertas) ? data.alertas : [];
         const meta = Array.isArray(data.meta_ids) ? data.meta_ids.length : 0;
         const metaDone = Array.isArray(data.contactados_meta_ids) ? data.contactados_meta_ids.length : 0;
         const pctMeta = meta > 0 ? Math.min(100, Math.round((metaDone / meta) * 100)) : 0;
@@ -207,6 +202,7 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
             citas,
             perdidos,
             alertas,
+            alertasLista,
             avgMs: tiempos.avgMs,
             first: tiempos.first,
             last: tiempos.last
@@ -266,11 +262,13 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
     const motivosRanking = Object.entries(motivosMap).sort((a, b) => b[1] - a[1]);
     const pctPerdidaTotal = delMes.length > 0 ? ((perdidosMes.length / delMes.length) * 100).toFixed(1) : '0.0';
 
-    // 5. Cuello de botella: en qué paso están los pendientes del mes
-    const pasosCount = [0, 0, 0, 0, 0, 0];
+    // 5. Cuello de botella: en qué paso están los pendientes del mes (Activos/Primer: 7 pasos + tolerancia)
+    const pasoLabels = ['Paso 1 (45D)', 'Paso 2 (30D)', 'Paso 3 (21D)', 'Paso 4 (15D)', 'Paso 5 (11D)', 'Paso 6 (3D)', 'Paso 7 (Día Cero)', 'En Tolerancia (7/7)'];
+    const pasosCount = [0, 0, 0, 0, 0, 0, 0, 0];
     delMes.forEach(d => {
+        if (esClienteRezagado(d)) return;
         if (d.agendo === 'SI' || d.contactado === 'CITA_EFECTIVA' || d.contactado === 'PROACTIVO' || d.contactado === 'PROACTIVO_CONFIRMADO' || d.contactado === 'PERDIDO') return;
-        const idx = Math.min(Math.max(d.paso_actual || 0, 0), 5);
+        const idx = Math.min(Math.max(d.paso_actual || 0, 0), 7);
         pasosCount[idx]++;
     });
     const maxPasoVal = Math.max(1, ...pasosCount);
@@ -400,7 +398,24 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
                                     <td style="color:#547a53; font-weight:700;">${f.citas}</td>
                                     <td style="color:#722227;">${f.perdidos}</td>
                                     <td style="font-size:11px; color:var(--am-muted);">${f.first} - ${f.last}</td>
-                                    <td>${f.alertas > 0 ? `<span style="color:#722227; font-weight:700;">⚠️ ${f.alertas}</span>` : '<span style="color:#547a53;">OK</span>'}</td>
+                                    <td>${f.alertas > 0
+                                        ? `<details class="kpi-alert-details">
+                                                <summary style="color:#722227; font-weight:700; cursor:pointer;">⚠️ ${f.alertas}</summary>
+                                                <div class="kpi-alert-list">
+                                                    ${f.alertasLista.length === 0
+                                                        ? '<em>Sin detalle guardado</em>'
+                                                        : f.alertasLista.map(a => `
+                                                            <div class="kpi-alert-row">
+                                                                <span class="kpi-alert-chip">${escapeHtml(a.codigo || 'ALERTA')}</span>
+                                                                <span><strong>${escapeHtml((a.hora || '').slice(0, 5))}</strong> · ${escapeHtml(a.cliente || 'N/D')}</span>
+                                                                <small>${escapeHtml(a.detalle || '')}</small>
+                                                            </div>
+                                                        `).join('')
+                                                    }
+                                                </div>
+                                           </details>`
+                                        : '<span style="color:#547a53;">OK</span>'
+                                    }</td>
                                 </tr>
                             `).join('')
                         }
@@ -493,7 +508,7 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
                         return `
                             <div class="kpi-bar-row">
                                 <div class="kpi-bar-head">
-                                    <span>${motivo}</span>
+                                    <span>${escapeHtml(motivo)}</span>
                                     <strong>${cant} (${pct}%)</strong>
                                 </div>
                                 <div class="kpi-bar-track"><div class="kpi-bar-fill danger" style="width:${pct}%;"></div></div>
@@ -510,7 +525,7 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
                     return `
                         <div class="kpi-bar-row">
                             <div class="kpi-bar-head">
-                                <span>Paso ${idx + 1}</span>
+                                <span>${pasoLabels[idx]}</span>
                                 <strong>${cant} clientes</strong>
                             </div>
                             <div class="kpi-bar-track"><div class="kpi-bar-fill" style="width:${pct}%;"></div></div>
@@ -539,15 +554,15 @@ export async function renderKpiAdminDashboard(database, mesFiltro) {
                         <tbody>
                             ${perdidosDefList.map(c => `
                                 <tr>
-                                    <td><strong>${c.fecha_perdido_definitivo || 'N/D'}</strong></td>
-                                    <td><strong>${c.cliente || 'Sin Nombre'}</strong></td>
-                                    <td style="font-size:11px;">${c.vin || 'N/D'}<br><span style="color:var(--am-muted);">${c.auto || ''} ${c.modelo_anio || ''}</span></td>
-                                    <td>${c.telefono || 'N/D'}</td>
+                                    <td><strong>${escapeHtml(c.fecha_perdido_definitivo || 'N/D')}</strong></td>
+                                    <td><strong>${escapeHtml(c.cliente || 'Sin Nombre')}</strong></td>
+                                    <td style="font-size:11px;">${escapeHtml(c.vin || 'N/D')}<br><span style="color:var(--am-muted);">${escapeHtml(c.auto || '')} ${escapeHtml(c.modelo_anio || '')}</span></td>
+                                    <td>${escapeHtml(c.telefono || 'N/D')}</td>
                                     <td>
                                         <details class="kpi-def-details">
                                             <summary>Ver ${(c.llamadas || []).length} registros</summary>
                                             <div class="kpi-def-history">
-                                                ${(c.llamadas || []).slice().reverse().map(l => `<div>${l}</div>`).join('') || '<em>Sin historial</em>'}
+                                                ${(c.llamadas || []).slice().reverse().map(l => `<div>${escapeHtml(l)}</div>`).join('') || '<em>Sin historial</em>'}
                                             </div>
                                         </details>
                                     </td>

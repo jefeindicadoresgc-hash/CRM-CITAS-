@@ -2,8 +2,9 @@
 // ARCHIVO: /js/logic/primerServicioLogic.js
 // OBJETIVO: Procesar Libro de Ventas con cálculo exacto de +6 meses
 // =====================================================================
-import { ref, get } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
-import { secondaryDb } from '../config/firebaseSecondary.js';
+import { ref, get } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-database.js";
+import { secondaryDb } from '../config/firebaseSecondary.js?v=4.0';
+import { parseExcelDate, formatDateDDMMYYYY } from '../utils/pipelineRules.js?v=4.0';
 
 //#region SECCIÓN 1: UTILIDADES DE LECTURA Y FECHAS SEGURAS
 const readFileAsArrayBuffer = (file) => new Promise((resolve, reject) => {
@@ -13,57 +14,12 @@ const readFileAsArrayBuffer = (file) => new Promise((resolve, reject) => {
     reader.readAsArrayBuffer(file);
 });
 
-function parseFechaVenta(val) {
-    if (val === null || val === undefined || val === "") return null;
-
-    // Caso 1: Número serial de Excel (ej. 46191 = 18/06/2026) — se calcula en UTC para evitar desfase de día
-    if (typeof val === 'number' || (!isNaN(val) && String(val).trim() !== "" && !String(val).includes('/') && !String(val).includes('-'))) {
-        const serial = Number(val);
-        if (serial > 20000) {
-            const utc = new Date(Date.UTC(1899, 11, 30) + Math.round(serial) * 86400000);
-            return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
-        }
-    }
-
-    const str = String(val).trim();
-    // Caso 2: Formato YYYY-MM-DD
-    if (str.includes('-')) {
-        const p = str.split('-');
-        if (p.length === 3 && p[0].length === 4) {
-            return new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10));
-        }
-    }
-
-    // Caso 3: Formato DD/MM/YYYY o MM/DD/YY
-    if (str.includes('/')) {
-        const p = str.split('/');
-        if (p.length === 3) {
-            let p0 = parseInt(p[0], 10);
-            let p1 = parseInt(p[1], 10);
-            let anio = parseInt(p[2], 10);
-            if (anio < 100) anio += 2000;
-
-            let dia = p0;
-            let mes = p1;
-            // Si el segundo número es > 12, viene en formato estadounidense MM/DD/YYYY
-            if (p1 > 12 && p0 <= 12) {
-                mes = p0;
-                dia = p1;
-            }
-            if (!isNaN(dia) && !isNaN(mes) && !isNaN(anio)) {
-                return new Date(anio, mes - 1, dia);
-            }
-        }
-    }
-    return null;
-}
-
 function sumarSeisMesesSeguro(dateObj) {
     if (!dateObj || isNaN(dateObj.getTime())) return "Sin Fecha";
     const lastDay = new Date(dateObj.getFullYear(), dateObj.getMonth() + 7, 0).getDate();
     const safeDay = Math.min(dateObj.getDate(), lastDay);
     const prox = new Date(dateObj.getFullYear(), dateObj.getMonth() + 6, safeDay);
-    return `${String(prox.getDate()).padStart(2, '0')}/${String(prox.getMonth() + 1).padStart(2, '0')}/${prox.getFullYear()}`;
+    return formatDateDDMMYYYY(prox);
 }
 //#endregion
 
@@ -99,7 +55,7 @@ export async function processPrimerServicioBase(file, targetTab, mesTrabajo) {
                     return;
                 }
 
-                const fechaVentaObj = parseFechaVenta(fechaEntregaRaw);
+                const fechaVentaObj = parseExcelDate(fechaEntregaRaw);
                 const proximoServicioStr = sumarSeisMesesSeguro(fechaVentaObj);
 
                 const rawVendedor = String(row['NOMBRE DEL VENDEDOR'] || '').trim();

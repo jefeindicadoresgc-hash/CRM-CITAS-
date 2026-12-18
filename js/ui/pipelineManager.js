@@ -1,104 +1,38 @@
 // =====================================================================
 // ARCHIVO: /js/ui/pipelineManager.js
-// OBJETIVO: Gestión Visual del Embudo (Normal 6 / Rezagados 3 / Inactivos 8)
+// OBJETIVO: Gestión Visual del Embudo (Normal 7+Cierre / Rezagados 3+Cierre / Inactivos 8+Cierre)
 // =====================================================================
-import { setDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
-import { db, doc, updateDoc } from '../config/firebaseConfig.js';
-import { registrarAuditoriaSilenciosa } from '../logic/auditoriaLogic.js?v=2.9';
-import { adminMode } from '../auth/accessController.js?v=2.9';
-import { generarSpeechPrimerServicio, limpiarTelefonoWhatsApp } from '../logic/speechPrimerServicio.js?v=3.2';
+import { arrayUnion, writeBatch } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
+import { db, doc, updateDoc } from '../config/firebaseConfig.js?v=4.0';
+import { registrarAuditoriaSilenciosa } from '../logic/auditoriaLogic.js?v=4.0';
+import { adminMode } from '../auth/accessController.js?v=4.0';
+import { generarSpeechPrimerServicio, limpiarTelefonoWhatsApp } from '../logic/speechPrimerServicio.js?v=4.0';
 import {
     MODELOS_CATALOGO,
     KM_OPCIONES,
     detectarModeloCatalogo,
     detectarSiguienteServicioKm,
     obtenerPreciosServicio
-} from '../logic/preciosServicio.js?v=3.2';
+} from '../logic/preciosServicio.js?v=4.0';
+import {
+    TIMELINE_STEPS,
+    TIMELINE_STEPS_REZAGADOS,
+    TIMELINE_STEPS_INACTIVOS,
+    esClienteRezagado,
+    getStepsForClient,
+    getFinalStepIndex,
+    getContactDateForStep,
+    toISODate,
+    formatLogTimestamp,
+    escapeHtml,
+    showToast
+} from '../utils/pipelineRules.js?v=4.0';
 
-export const TIMELINE_STEPS = [
-    { name: "Inv. (45D)", action: "Invitación Inicial (45 días antes)" },
-    { name: "Seg 1 (30D)", action: "1er Seguimiento (30 días antes)" },
-    { name: "Seg 2 (21D)", action: "2do Seguimiento (21 días antes)" },
-    { name: "Seg 3 (15D)", action: "3er Seguimiento (15 días antes)" },
-    { name: "Seg 4 (11D)", action: "4to Seguimiento (11 días antes)" },
-    { name: "Aviso (3D)", action: "Aviso Urgente (3 días antes)" },
-    { name: "Día Cero", action: "Día del Servicio" }
-];
-
-export const TIMELINE_STEPS_REZAGADOS = [
-    { name: "Seg 1 (+7D)", action: "1er Contacto Rezagado (+7 días)" },
-    { name: "Seg 2 (+15D)", action: "2do Contacto Rezagado (+15 días)" },
-    { name: "Último (+25D)", action: "3er Contacto Rezagado (+25 días)" },
-    { name: "Cierre", action: "Estado Final" }
-];
-
-export const TIMELINE_STEPS_INACTIVOS = [
-    { name: "C1 (+15D)", action: "1er Contacto Inactivo (+15 días)" },
-    { name: "C2 (+30D)", action: "2do Contacto Inactivo (+30 días)" },
-    { name: "C3 (+45D)", action: "3er Contacto Inactivo (+45 días)" },
-    { name: "C4 (+60D)", action: "4to Contacto Inactivo (+60 días)" },
-    { name: "C5 (+75D)", action: "5to Contacto Inactivo (+75 días)" },
-    { name: "C6 (+90D)", action: "6to Contacto Inactivo (+90 días)" },
-    { name: "C7 (+105D)", action: "7mo Contacto Inactivo (+105 días)" },
-    { name: "C8 (+120D)", action: "8vo Contacto Inactivo (+120 días)" },
-    { name: "Cierre", action: "Estado Final" }
-];
-
-function getStepsForClient(client) {
-    if (!client) return TIMELINE_STEPS;
-    if (client.tab_type === 'inactivos') return TIMELINE_STEPS_INACTIVOS;
-    if (client.es_rezagado || client.contactado === 'DEMORADO') return TIMELINE_STEPS_REZAGADOS;
-    return TIMELINE_STEPS;
-}
-
-function getFechaContactoPaso(client, step) {
-    if (!client) return null;
-
-    // 1. Base Inactivos: 8 contactos cada 15 días a partir de su ingreso a Inactivos
-    if (client.tab_type === 'inactivos') {
-        const diasSumar = [15, 30, 45, 60, 75, 90, 105, 120];
-        if (step < 0 || step >= diasSumar.length) return null;
-
-        let baseDate = null;
-        if (client.fecha_ingreso_inactivo && String(client.fecha_ingreso_inactivo).includes('-')) {
-            const [y, m, d] = String(client.fecha_ingreso_inactivo).split('-').map(Number);
-            baseDate = new Date(y, m - 1, d);
-        } else if (client.proximo_servicio && String(client.proximo_servicio).includes('/')) {
-            const p = String(client.proximo_servicio).split('/');
-            if (p.length === 3) baseDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
-        }
-        if (!baseDate || isNaN(baseDate.getTime())) return null;
-
-        baseDate.setDate(baseDate.getDate() + diasSumar[step]);
-        if (baseDate.getDay() === 0) baseDate.setDate(baseDate.getDate() + 1);
-        baseDate.setHours(0, 0, 0, 0);
-        return baseDate;
-    }
-
-    // 2. Activos, Primer Servicio y Rezagados
-    if (!client.proximo_servicio || client.proximo_servicio === "Sin Fecha") return null;
-    const p = String(client.proximo_servicio).split('/');
-    if (p.length !== 3) return null;
-    const targetDate = new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10));
-
-    if (client.es_rezagado || client.contactado === 'DEMORADO') {
-        const diasSumar = [7, 15, 25];
-        if (step < 0 || step >= diasSumar.length) return null;
-        targetDate.setDate(targetDate.getDate() + diasSumar[step]);
-    } else {
-        const diasRestar = [45, 30, 21, 15, 11, 3, 0];
-        const daysToSub = (step >= 0 && step < diasRestar.length) ? diasRestar[step] : 0;
-        targetDate.setDate(targetDate.getDate() - daysToSub);
-    }
-
-    if (targetDate.getDay() === 0) targetDate.setDate(targetDate.getDate() + 1);
-    targetDate.setHours(0, 0, 0, 0);
-    return targetDate;
-}
+export { TIMELINE_STEPS, TIMELINE_STEPS_REZAGADOS, TIMELINE_STEPS_INACTIVOS };
 
 function estaPasoBloqueado(client, step) {
     if (adminMode) return { bloqueado: false, fechaTxt: '' };
-    const fechaPaso = getFechaContactoPaso(client, step);
+    const fechaPaso = getContactDateForStep(client, step);
     if (!fechaPaso) return { bloqueado: false, fechaTxt: '' };
 
     const hoy = new Date();
@@ -111,15 +45,35 @@ function estaPasoBloqueado(client, step) {
     return { bloqueado: false, fechaTxt: '' };
 }
 
-let editingIndex = null;
+let editingClientId = null;
+let proactivoClientId = null;
 let activeDatabase = [];
 let syncCallback = null;
 let renderCallback = null;
 let viewingStep = 0;
-let proactivoIndex = null;
 let selectedModeloKey = '';
 let selectedKm = 10;
 let selectedPaqueteKey = 'oro';
+let isSavingTimeline = false;
+
+function resolveClient(clientRef) {
+    if (clientRef === null || clientRef === undefined) return null;
+    if (typeof clientRef === 'string') {
+        return activeDatabase.find(c => c && c.firebaseId === clientRef) || null;
+    }
+    if (typeof clientRef === 'number') {
+        return activeDatabase[clientRef] || null;
+    }
+    return null;
+}
+
+function getEditingClient() {
+    return resolveClient(editingClientId);
+}
+
+function getProactivoClient() {
+    return resolveClient(proactivoClientId);
+}
 
 //#region SECCIÓN 1: INICIALIZADOR PROTEGIDO
 export function initPipelineManager(dbRef, syncFn, renderFn) {
@@ -135,34 +89,114 @@ export function initPipelineManager(dbRef, syncFn, renderFn) {
         });
     }
 
+    const btnModalMsgArea = document.getElementById('btn-modal-msg-area');
+    if (btnModalMsgArea) {
+        btnModalMsgArea.addEventListener('click', () => {
+            const client = getEditingClient();
+            if (typeof window.abrirMensajeClienteCrm === 'function') {
+                window.abrirMensajeClienteCrm(client);
+            } else {
+                showToast('Mensajería cargando, intenta en un segundo.', 'info');
+            }
+        });
+    }
+
+    // Copiar teléfono desde el modal
+    const btnCopyTel = document.getElementById('btn-copy-tel');
+    if (btnCopyTel) {
+        btnCopyTel.addEventListener('click', async () => {
+            const client = getEditingClient();
+            const tel = String(client?.telefono || '').trim();
+            if (!tel || tel === 'Pendiente' || tel === 'N/D') {
+                return showToast('Este cliente no tiene teléfono registrado.', 'warn');
+            }
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(tel);
+                }
+                showToast(`Teléfono copiado: ${tel}`, 'success', 2200);
+            } catch (_) {
+                showToast('No se pudo copiar al portapapeles.', 'warn');
+            }
+        });
+    }
+
+    // Editar teléfono directo en el modal (guarda en Firebase y refresca WhatsApp)
+    const btnEditTel = document.getElementById('btn-edit-tel');
+    if (btnEditTel) {
+        btnEditTel.addEventListener('click', async () => {
+            const client = getEditingClient();
+            if (!client || !client.firebaseId) return;
+            const actual = (client.telefono && client.telefono !== 'Pendiente' && client.telefono !== 'N/D') ? client.telefono : '';
+            const nuevoTel = prompt(`Actualizar teléfono de ${client.cliente}:`, actual);
+            if (nuevoTel === null) return;
+
+            const limpio = nuevoTel.trim() || 'Pendiente';
+            if (limpio === client.telefono) return;
+
+            try {
+                await updateDoc(doc(db, "clientes", client.firebaseId), { telefono: limpio });
+                client.telefono = limpio;
+                document.getElementById('modal-tel').textContent = limpio;
+                renderSpeechWhatsAppBox(client, 'DEFAULT');
+                renderCallback();
+                showToast('Teléfono actualizado correctamente.', 'success');
+            } catch (err) {
+                console.error('Error al actualizar teléfono:', err);
+                showToast('No se pudo guardar el teléfono en la nube.', 'error');
+            }
+        });
+    }
+
     const btnProactivoYes = document.getElementById('btn-proactivo-yes');
     if (btnProactivoYes) {
         btnProactivoYes.addEventListener('click', async () => {
-            const client = activeDatabase[proactivoIndex];
-            const updateObj = { contactado: 'PROACTIVO_CONFIRMADO', agendo: 'SI', paso_actual: 6 };
-            await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
-            Object.assign(client, updateObj);
-            document.getElementById('proactivo-modal').classList.add('hidden');
-            renderCallback();
+            const client = getProactivoClient();
+            if (!client || !client.firebaseId) return;
+            btnProactivoYes.disabled = true;
+            try {
+                const finalIdx = getFinalStepIndex(client);
+                const updateObj = { contactado: 'PROACTIVO_CONFIRMADO', agendo: 'SI', paso_actual: finalIdx };
+                await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
+                Object.assign(client, updateObj);
+                document.getElementById('proactivo-modal').classList.add('hidden');
+                renderCallback();
+                showToast('Proactivo confirmado como servicio completado.', 'success');
+            } catch (err) {
+                console.error('Error al confirmar proactivo:', err);
+                showToast('Error al guardar en la nube. Intenta de nuevo.', 'error');
+            } finally {
+                btnProactivoYes.disabled = false;
+            }
         });
     }
 
     const btnProactivoNo = document.getElementById('btn-proactivo-no');
     if (btnProactivoNo) {
         btnProactivoNo.addEventListener('click', async () => {
-            const client = activeDatabase[proactivoIndex];
-            const updateObj = {
-                contactado: 'PENDIENTE',
-                paso_actual: 0,
-                servicio_proactivo: null,
-                orden_proactivo: null,
-                fecha_proactivo: null,
-                asesor_proactivo: null
-            };
-            await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
-            Object.assign(client, updateObj);
-            document.getElementById('proactivo-modal').classList.add('hidden');
-            renderCallback();
+            const client = getProactivoClient();
+            if (!client || !client.firebaseId) return;
+            btnProactivoNo.disabled = true;
+            try {
+                const updateObj = {
+                    contactado: 'PENDIENTE',
+                    paso_actual: 0,
+                    servicio_proactivo: null,
+                    orden_proactivo: null,
+                    fecha_proactivo: null,
+                    asesor_proactivo: null
+                };
+                await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
+                Object.assign(client, updateObj);
+                document.getElementById('proactivo-modal').classList.add('hidden');
+                renderCallback();
+                showToast('Cliente regresado a Pendientes de Cita.', 'info');
+            } catch (err) {
+                console.error('Error al regresar proactivo:', err);
+                showToast('Error al guardar en la nube. Intenta de nuevo.', 'error');
+            } finally {
+                btnProactivoNo.disabled = false;
+            }
         });
     }
 
@@ -200,12 +234,12 @@ export function initPipelineManager(dbRef, syncFn, renderFn) {
     const btnSendWhatsapp = document.getElementById('btn-send-whatsapp');
     if (btnSendWhatsapp) {
         btnSendWhatsapp.addEventListener('click', () => {
-            const client = activeDatabase[editingIndex];
+            const client = getEditingClient();
             const ta = document.getElementById('speech-textarea');
             if (!client || !ta || !ta.value.trim()) return;
             const waPhone = limpiarTelefonoWhatsApp(client.telefono);
             if (!waPhone) {
-                return alert('Este cliente no tiene un teléfono válido de 10 dígitos. Usa "Copiar Speech" para enviarlo manualmente.');
+                return showToast('Sin teléfono válido de 10 dígitos. Edítalo o usa "Copiar Speech".', 'warn');
             }
             const url = `https://wa.me/${waPhone}?text=${encodeURIComponent(ta.value)}`;
             window.open(url, '_blank', 'noopener,noreferrer');
@@ -215,7 +249,7 @@ export function initPipelineManager(dbRef, syncFn, renderFn) {
     const btnSpeechReset = document.getElementById('btn-speech-reset');
     if (btnSpeechReset) {
         btnSpeechReset.addEventListener('click', () => {
-            const client = activeDatabase[editingIndex];
+            const client = getEditingClient();
             if (!client) return;
             const speech = generarSpeechPrimerServicio(client, viewingStep, getCurrentCotizacion());
             const ta = document.getElementById('speech-textarea');
@@ -227,7 +261,7 @@ export function initPipelineManager(dbRef, syncFn, renderFn) {
     const modelSel = document.getElementById('price-model-select');
     if (modelSel && modelSel.options.length === 0) {
         modelSel.innerHTML = `<option value="">-- Seleccionar modelo --</option>` +
-            MODELOS_CATALOGO.map(m => `<option value="${m}">${m}</option>`).join('');
+            MODELOS_CATALOGO.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('');
         modelSel.addEventListener('change', () => {
             selectedModeloKey = modelSel.value;
             renderPricePackagesGrid(true);
@@ -265,7 +299,7 @@ function initPriceEstimatorForClient(client) {
     selectedModeloKey = detectarModeloCatalogo(client?.auto, client?.modelo_anio) || '';
     const kmInfo = detectarSiguienteServicioKm(client);
     selectedKm = kmInfo.km;
-    selectedPaqueteKey = 'oro'; // Preferente: Paquete Oro
+    selectedPaqueteKey = 'oro';
 
     const modelSel = document.getElementById('price-model-select');
     const kmSel = document.getElementById('price-km-select');
@@ -297,8 +331,8 @@ function renderPricePackagesGrid(refreshSpeech = false) {
             const star = pkg.recomendado ? '<span class="price-pkg-star" title="Paquete recomendado">★ Oro</span>' : '';
             return `
                 <button type="button" class="price-pkg-card ${goldClass} ${selClass}" data-pkg-key="${pkg.key}">
-                    <span class="price-pkg-name"><span>${pkg.corto}</span>${star}</span>
-                    <span class="price-pkg-amount">${pkg.precioTexto}</span>
+                    <span class="price-pkg-name"><span>${escapeHtml(pkg.corto)}</span>${star}</span>
+                    <span class="price-pkg-amount">${escapeHtml(pkg.precioTexto)}</span>
                 </button>
             `;
         }).join('');
@@ -311,8 +345,9 @@ function renderPricePackagesGrid(refreshSpeech = false) {
         });
     }
 
-    if (refreshSpeech && editingIndex !== null && activeDatabase[editingIndex]) {
-        renderSpeechWhatsAppBox(activeDatabase[editingIndex], 'DEFAULT');
+    const client = getEditingClient();
+    if (refreshSpeech && client) {
+        renderSpeechWhatsAppBox(client, 'DEFAULT');
     }
 }
 
@@ -320,7 +355,7 @@ function renderSpeechWhatsAppBox(client, stateOverride = 'DEFAULT') {
     const box = document.getElementById('speech-whatsapp-box');
     if (!box) return;
 
-    const esRezagado = Boolean(client && (client.es_rezagado || client.contactado === 'DEMORADO'));
+    const esRezagado = esClienteRezagado(client);
     const esCerrado = Boolean(
         !client ||
         client.agendo === 'SI' ||
@@ -329,7 +364,8 @@ function renderSpeechWhatsAppBox(client, stateOverride = 'DEFAULT') {
         client.contactado === 'PERDIDO'
     );
 
-    const debeMostrar = client && client.tab_type === 'primer' && !esRezagado && !esCerrado && stateOverride === 'DEFAULT';
+    const enPasoContacto = viewingStep <= 6;
+    const debeMostrar = client && client.tab_type === 'primer' && !esRezagado && !esCerrado && enPasoContacto && stateOverride === 'DEFAULT';
     if (!debeMostrar) {
         box.classList.add('hidden');
         return;
@@ -348,7 +384,7 @@ function renderSpeechWhatsAppBox(client, stateOverride = 'DEFAULT') {
         btnWa.disabled = !waPhone;
         btnWa.title = waPhone
             ? `Abrir WhatsApp para ${client.telefono}`
-            : 'Sin teléfono válido de 10 dígitos — usa Copiar Speech';
+            : 'Sin teléfono válido de 10 dígitos — edita el teléfono o usa Copiar Speech';
     }
 
     box.classList.remove('hidden');
@@ -357,8 +393,9 @@ function renderSpeechWhatsAppBox(client, stateOverride = 'DEFAULT') {
 
 //#region SECCIÓN 2: LÓGICA DE INTERFAZ Y MÁQUINA DE ESTADOS
 window.jumpToStep = function (stepIndex) {
-    const client = activeDatabase[editingIndex];
-    const finalIdx = getStepsForClient(client).length - 1;
+    const client = getEditingClient();
+    if (!client) return;
+    const finalIdx = getFinalStepIndex(client);
     const actualStep = Math.min(client.paso_actual || 0, finalIdx);
 
     // Candado: si no es Admin, no puede brincar a pasos futuros en la barra
@@ -369,24 +406,25 @@ window.jumpToStep = function (stepIndex) {
     renderTimelineUI(client);
 };
 
-window.openModal = function (index) {
-    editingIndex = index;
-    const d = activeDatabase[index];
-    const finalIdx = getStepsForClient(d).length - 1;
+window.openModal = function (clientRef) {
+    const d = resolveClient(clientRef);
+    if (!d) return showToast('No se encontró el registro del cliente.', 'error');
+
+    editingClientId = d.firebaseId;
+    const finalIdx = getFinalStepIndex(d);
 
     viewingStep = Math.min(d.paso_actual || 0, finalIdx);
     if (d.agendo === 'SI' || d.contactado === 'CITA_EFECTIVA' || d.contactado === 'PROACTIVO_CONFIRMADO' || d.contactado === 'PERDIDO') {
         viewingStep = finalIdx;
     }
 
-    document.getElementById('modal-client-name').textContent = d.cliente;
+    document.getElementById('modal-client-name').textContent = d.cliente || 'Sin Nombre';
     document.getElementById('modal-auto').textContent = d.auto || 'N/D';
     document.getElementById('modal-anio').textContent = d.modelo_anio || 'N/D';
     document.getElementById('modal-vin').textContent = d.vin || 'N/D';
-    document.getElementById('modal-tel').textContent = d.telefono || 'N/D';
+    document.getElementById('modal-tel').textContent = d.telefono || 'Pendiente';
     document.getElementById('modal-ult-servicio').textContent = d.ultimo_servicio || 'Por verificar';
 
-    // Corrección de importe: elimina comas y signos de pesos antes de convertir a número
     let importeFormat = 'No registrado';
     if (d.importe !== undefined && d.importe !== null && String(d.importe).trim() !== '') {
         const cleanNum = parseFloat(String(d.importe).replace(/[^0-9.-]/g, ''));
@@ -396,7 +434,10 @@ window.openModal = function (index) {
     }
     document.getElementById('modal-importe').textContent = importeFormat;
 
-    document.getElementById('timeline-reason').value = "";
+    const reasonEl = document.getElementById('timeline-reason');
+    const noteEl = document.getElementById('timeline-note');
+    if (reasonEl) reasonEl.value = "";
+    if (noteEl) noteEl.value = "";
     document.getElementById('pause-reason').value = "";
     document.getElementById('cita-date').value = "";
     document.getElementById('pause-reason-container').classList.add('hidden');
@@ -409,15 +450,18 @@ window.openModal = function (index) {
 };
 
 window.cambiarEstadoTimeline = function (nuevoEstado) {
-    renderTimelineUI(activeDatabase[editingIndex], nuevoEstado);
+    const client = getEditingClient();
+    if (!client) return;
+    renderTimelineUI(client, nuevoEstado);
 };
 
 window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
+    if (!client) return;
     const steps = getStepsForClient(client);
     const finalIdx = steps.length - 1;
     let actualStep = Math.min(client.paso_actual || 0, finalIdx);
 
-    let isFinished = (client.contactado === 'CITA_EFECTIVA' || client.contactado === 'PROACTIVO_CONFIRMADO' || client.contactado === 'PERDIDO');
+    const isFinished = (client.contactado === 'CITA_EFECTIVA' || client.contactado === 'PROACTIVO_CONFIRMADO' || client.contactado === 'PERDIDO');
     if (client.agendo === 'SI' || isFinished) actualStep = finalIdx;
 
     const stepsContainer = document.getElementById('timeline-steps-container');
@@ -437,7 +481,7 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
         const canClick = adminMode || i <= actualStep;
         const cursorStyle = canClick ? 'cursor:pointer;' : 'cursor:not-allowed; opacity:0.65;';
 
-        const fPaso = getFechaContactoPaso(client, i);
+        const fPaso = getContactDateForStep(client, i);
         const fechaCorta = fPaso
             ? `${String(fPaso.getDate()).padStart(2, '0')}/${String(fPaso.getMonth() + 1).padStart(2, '0')}`
             : '';
@@ -445,7 +489,7 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
         circlesHtml += `<div class="${circleClass}" style="${cursorStyle}" onclick="jumpToStep(${i})">
             ${i < actualStep ? '✓' : i + 1}
             <div class="step-label">
-                ${step.name}
+                ${escapeHtml(step.name)}
                 ${fechaCorta ? `<br><span style="font-size:9px; font-weight:700; color:var(--am-ink); opacity:0.85;">${fechaCorta}</span>` : ''}
             </div>
         </div>`;
@@ -456,242 +500,322 @@ window.renderTimelineUI = function (client, stateOverride = 'DEFAULT') {
     const title = document.getElementById('action-title');
     const desc = document.getElementById('action-desc');
     const buttons = document.getElementById('action-buttons');
+    const reasonEl = document.getElementById('timeline-reason');
+    const noteEl = document.getElementById('timeline-note');
+    const pauseBox = document.getElementById('pause-reason-container');
+    const citaBox = document.getElementById('cita-date-container');
+
+    const hideAllInputs = () => {
+        reasonEl.classList.add('hidden');
+        if (noteEl) noteEl.classList.add('hidden');
+        pauseBox.classList.add('hidden');
+        citaBox.classList.add('hidden');
+    };
 
     renderSpeechWhatsAppBox(client, stateOverride);
+    hideAllInputs();
 
+    // Estados transversales (AGENDANDO / PAUSANDO / NOTA_EXTRA) tienen prioridad incluso en Cierre o cuando hay cita activa
+    if (stateOverride === 'AGENDANDO') {
+        title.textContent = "Agendar Cita";
+        desc.textContent = "Selecciona la fecha programada de la cita:";
+        citaBox.classList.remove('hidden');
+        buttons.innerHTML = `
+            <button class="btn-corp-primary" onclick="procesarTimeline('EXITO_CITA')">Confirmar Cita</button>
+            <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('DEFAULT')">Cancelar</button>
+        `;
+        return;
+    }
+
+    if (stateOverride === 'PAUSANDO') {
+        title.textContent = client.agendo === 'SI' ? "Cancelar Cita y Marcar Perdido" : "Marcar como Perdido";
+        desc.textContent = "Indica el motivo por el cual el cliente se marca como perdido:";
+        pauseBox.classList.remove('hidden');
+        buttons.innerHTML = `
+            <button class="btn-corp-danger" onclick="procesarTimeline('CONFIRMAR_PAUSA')">Confirmar Pérdida</button>
+            <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('DEFAULT')">Cancelar</button>
+        `;
+        return;
+    }
+
+    if (stateOverride === 'NOTA_EXTRA') {
+        title.textContent = "Registrar Intento Adicional";
+        desc.textContent = "Selecciona el resultado del contacto (se guardará en el historial):";
+        reasonEl.classList.remove('hidden');
+        if (noteEl) noteEl.classList.remove('hidden');
+        buttons.innerHTML = `
+            <button class="btn-corp-primary" onclick="procesarTimeline('NOTA_EXTRA')">Guardar Comentario</button>
+            <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('DEFAULT')">Cancelar</button>
+        `;
+        return;
+    }
+
+    // Flujo de pasos activos de contacto (incluye Día Cero = índice 6 en Activos/Primer)
     if (viewingStep < finalIdx) {
+        const esUltimoContactoNormal = !esClienteRezagado(client) && client.tab_type !== 'inactivos' && viewingStep === finalIdx - 1;
         title.textContent = `Gestión: ${steps[viewingStep].name}`;
         const candado = estaPasoBloqueado(client, viewingStep);
 
-        if (stateOverride === 'DEFAULT') {
-            document.getElementById('pause-reason-container').classList.add('hidden');
-            document.getElementById('cita-date-container').classList.add('hidden');
-
-            if (candado.bloqueado) {
-                desc.innerHTML = `<span style="color:#722227; font-weight:700;">🔒 Próximo contacto disponible el ${candado.fechaTxt}</span><br>Solo puedes agendar cita o marcar como perdido antes de esa fecha.`;
-                document.getElementById('timeline-reason').classList.add('hidden');
-                buttons.innerHTML = `
-                    <button class="btn-corp-primary" onclick="cambiarEstadoTimeline('AGENDANDO')">Agendar Cita</button>
-                    <button class="btn-corp-outline" disabled style="opacity:0.45; cursor:not-allowed;" title="Disponible el ${candado.fechaTxt}">🔒 Guardar y Avanzar</button>
-                    <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Marcar como Perdido</button>
-                `;
-            } else {
-                desc.textContent = "Registra la interacción con el cliente:";
-                document.getElementById('timeline-reason').classList.remove('hidden');
-                buttons.innerHTML = `
-                    <button class="btn-corp-primary" onclick="cambiarEstadoTimeline('AGENDANDO')">Agendar Cita</button>
-                    <button class="btn-corp-outline" onclick="procesarTimeline('AVANZAR')">Guardar y Avanzar</button>
-                    <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Marcar como Perdido</button>
-                `;
-            }
-        } else if (stateOverride === 'AGENDANDO') {
-            desc.textContent = "Selecciona la fecha programada de la cita:";
-            document.getElementById('timeline-reason').classList.add('hidden');
-            document.getElementById('cita-date-container').classList.remove('hidden');
-            buttons.innerHTML = `
-                <button class="btn-corp-primary" onclick="procesarTimeline('EXITO_CITA')">Confirmar Cita</button>
-                <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('DEFAULT')">Cancelar</button>
-            `;
-        } else if (stateOverride === 'PAUSANDO') {
-            desc.textContent = "Indica el motivo por el cual el cliente se marca como perdido:";
-            document.getElementById('timeline-reason').classList.add('hidden');
-            document.getElementById('pause-reason-container').classList.remove('hidden');
-            buttons.innerHTML = `
-                <button class="btn-corp-danger" onclick="procesarTimeline('CONFIRMAR_PAUSA')">Confirmar Pérdida</button>
-                <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('DEFAULT')">Cancelar</button>
-            `;
-        }
-    } else {
-        title.textContent = "Estado Final";
-        document.getElementById('timeline-reason').classList.add('hidden');
-        document.getElementById('pause-reason-container').classList.add('hidden');
-        document.getElementById('cita-date-container').classList.add('hidden');
-
-        if (client.agendo === 'SI' && client.contactado !== 'CITA_EFECTIVA') {
-            desc.textContent = "Cita programada. La asistencia se validará en automático al cargar el Excel del Taller.";
-            buttons.innerHTML = `
-                <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Cancelar Cita (Perdido)</button>
-                <button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>
-            `;
-        } else if (client.contactado === 'PERDIDO') {
-            desc.textContent = `Perdido por: ${client.motivo_pausa}`;
-            buttons.innerHTML = `<button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>`;
-        } else if (client.contactado === 'CITA_EFECTIVA' || client.contactado === 'PROACTIVO_CONFIRMADO') {
-            desc.textContent = "Ciclo de contactos completado.";
-            buttons.innerHTML = `<button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>`;
-        } else if (stateOverride === 'AGENDANDO') {
-            desc.textContent = "Selecciona la fecha programada de la cita:";
-            document.getElementById('cita-date-container').classList.remove('hidden');
-            buttons.innerHTML = `
-                <button class="btn-corp-primary" onclick="procesarTimeline('EXITO_CITA')">Confirmar Cita</button>
-                <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('DEFAULT')">Cancelar</button>
-            `;
-        } else if (stateOverride === 'PAUSANDO') {
-            desc.textContent = "Indica el motivo por el cual el cliente se marca como perdido:";
-            document.getElementById('pause-reason-container').classList.remove('hidden');
-            buttons.innerHTML = `
-                <button class="btn-corp-danger" onclick="procesarTimeline('CONFIRMAR_PAUSA')">Confirmar Pérdida</button>
-                <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('DEFAULT')">Cancelar</button>
-            `;
-        } else {
-            title.textContent = `Gestión: ${steps[finalIdx].name}`;
-            desc.textContent = "Último contacto del ciclo (Día Cero). Puedes enviar recordatorio, agendar cita o marcar perdido:";
+        if (candado.bloqueado) {
+            desc.innerHTML = `<span style="color:#722227; font-weight:700;">🔒 Próximo contacto disponible el ${escapeHtml(candado.fechaTxt)}</span><br>Solo puedes agendar cita o marcar como perdido antes de esa fecha.`;
             buttons.innerHTML = `
                 <button class="btn-corp-primary" onclick="cambiarEstadoTimeline('AGENDANDO')">Agendar Cita</button>
+                <button class="btn-corp-outline" disabled style="opacity:0.45; cursor:not-allowed;" title="Disponible el ${escapeHtml(candado.fechaTxt)}">🔒 Guardar y Avanzar</button>
                 <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Marcar como Perdido</button>
-                <button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>
+            `;
+        } else {
+            desc.textContent = esUltimoContactoNormal
+                ? "Último contacto del ciclo (Día Cero). Si no lograste contactar al cliente, selecciona el comentario y guarda para cerrar el intento:"
+                : "Registra la interacción con el cliente:";
+            reasonEl.classList.remove('hidden');
+            if (noteEl) noteEl.classList.remove('hidden');
+            const labelAvanzar = esUltimoContactoNormal ? "Guardar Comentario y Cerrar Ciclo" : "Guardar y Avanzar";
+            buttons.innerHTML = `
+                <button class="btn-corp-primary" onclick="cambiarEstadoTimeline('AGENDANDO')">Agendar Cita</button>
+                <button class="btn-corp-outline" onclick="procesarTimeline('AVANZAR')">${labelAvanzar}</button>
+                <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Marcar como Perdido</button>
             `;
         }
+        return;
+    }
+
+    // Nodo final ("Cierre")
+    title.textContent = "Estado Final";
+
+    if (client.agendo === 'SI' && client.contactado !== 'CITA_EFECTIVA' && client.contactado !== 'PROACTIVO_CONFIRMADO') {
+        desc.textContent = "Cita programada. La asistencia se validará en automático al cargar el Excel del Taller.";
+        buttons.innerHTML = `
+            <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('NOTA_EXTRA')">Registrar Comentario</button>
+            <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Cancelar Cita (Perdido)</button>
+            <button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>
+        `;
+    } else if (client.contactado === 'PERDIDO') {
+        desc.textContent = `Perdido por: ${client.motivo_pausa || 'Sin motivo registrado'}`;
+        buttons.innerHTML = `<button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>`;
+    } else if (client.contactado === 'CITA_EFECTIVA' || client.contactado === 'PROACTIVO_CONFIRMADO') {
+        desc.textContent = "Ciclo de contactos completado con asistencia confirmada.";
+        buttons.innerHTML = `<button class="btn-corp-outline" onclick="document.getElementById('client-modal').classList.add('hidden')">Cerrar Ventana</button>`;
+    } else {
+        title.textContent = "Ciclo Completado (En Tolerancia)";
+        desc.textContent = "Ya se registró el último contacto (Día Cero). Puedes agendar cita, agregar un comentario extra o esperar el pase automático a Rezagados (+2 días):";
+        buttons.innerHTML = `
+            <button class="btn-corp-primary" onclick="cambiarEstadoTimeline('AGENDANDO')">Agendar Cita</button>
+            <button class="btn-corp-outline" onclick="cambiarEstadoTimeline('NOTA_EXTRA')">Agregar Comentario</button>
+            <button class="btn-corp-danger" onclick="cambiarEstadoTimeline('PAUSANDO')">Marcar como Perdido</button>
+        `;
     }
 };
 //#endregion
 
-//#region SECCIÓN 3: PROCESAMIENTO Y GUARDADO A FIREBASE (CERO RE-DESCARGAS)
+//#region SECCIÓN 3: PROCESAMIENTO Y GUARDADO A FIREBASE (ATÓMICO Y CON MANEJO DE ERRORES)
 window.procesarTimeline = async function (tipoAccion) {
-    const client = activeDatabase[editingIndex];
-    const selectedReason = document.getElementById('timeline-reason').value;
+    if (isSavingTimeline) return;
+    const client = getEditingClient();
+    if (!client || !client.firebaseId) return showToast('Error: cliente no válido.', 'error');
+
+    const reasonEl = document.getElementById('timeline-reason');
+    const noteEl = document.getElementById('timeline-note');
+    const selectedReason = reasonEl ? reasonEl.value : '';
+    const extraNote = noteEl ? noteEl.value.trim() : '';
+    const comentarioCombinado = extraNote ? `${selectedReason} — ${extraNote}` : selectedReason;
+
     const pasoPrevio = viewingStep;
-    const finalIdx = getStepsForClient(client).length - 1;
-    const esRezagado = Boolean(client.es_rezagado || client.contactado === 'DEMORADO');
+    const finalIdx = getFinalStepIndex(client);
+    const esRezagado = esClienteRezagado(client);
     const esInactivo = client.tab_type === 'inactivos';
 
     const now = new Date();
-    const fechaHoyISO = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const fechaLog = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const fechaHoyISO = toISODate(now);
+    const fechaLog = formatLogTimestamp(now);
 
-    let updateObj = {};
+    const updateFirestore = {};
+    const updateLocal = {};
     let logMsg = "";
-    let comentarioAuditoria = selectedReason;
+    let comentarioAuditoria = comentarioCombinado;
     let brincoAInactivo = false;
     let brincoAPerdidoDefinitivo = false;
 
+    const setField = (k, v) => {
+        updateFirestore[k] = v;
+        updateLocal[k] = v;
+    };
+
     if (tipoAccion === 'EXITO_CITA') {
         const citaStr = document.getElementById('cita-date').value;
-        if (!citaStr) return alert("Por favor selecciona la fecha de la cita.");
+        if (!citaStr) return showToast("Por favor selecciona la fecha de la cita.", 'warn');
 
-        updateObj.agendo = 'SI';
-        updateObj.contactado = 'PENDIENTE';
-        updateObj.paso_actual = finalIdx;
-        updateObj.fecha_cita = citaStr;
+        if (client.agendo !== 'SI') {
+            setField('paso_previo_cita', Math.min(client.paso_actual || 0, Math.max(0, finalIdx - 1)));
+        }
+        setField('agendo', 'SI');
+        setField('contactado', 'PENDIENTE');
+        setField('paso_actual', finalIdx);
+        setField('fecha_cita', citaStr);
         logMsg = `${fechaLog} | CITA AGENDADA (${citaStr.replace('T', ' ')}). Acción desde paso ${viewingStep + 1}.`;
         comentarioAuditoria = `Cita: ${citaStr}`;
     }
     else if (tipoAccion === 'CONFIRMAR_PAUSA') {
         const motivo = document.getElementById('pause-reason').value;
-        if (!motivo) return alert("Selecciona un motivo.");
+        if (!motivo) return showToast("Selecciona un motivo de pérdida.", 'warn');
 
-        updateObj.contactado = 'PERDIDO';
-        updateObj.agendo = 'NO';
-        updateObj.paso_actual = finalIdx;
-        updateObj.motivo_pausa = motivo;
+        setField('contactado', 'PERDIDO');
+        setField('agendo', 'NO');
+        setField('fecha_cita', null);
+        setField('paso_actual', finalIdx);
+        setField('motivo_pausa', motivo);
         logMsg = `${fechaLog} | CLIENTE PERDIDO: ${motivo}.`;
         comentarioAuditoria = motivo;
+    }
+    else if (tipoAccion === 'NOTA_EXTRA') {
+        if (!selectedReason && !extraNote) {
+            return showToast("Selecciona un comentario o escribe una nota antes de guardar.", 'warn');
+        }
+        const textoNota = selectedReason
+            ? (extraNote ? `${selectedReason} — ${extraNote}` : selectedReason)
+            : extraNote;
+        logMsg = `${fechaLog} | Seguimiento Adicional: ${textoNota}`;
+        comentarioAuditoria = textoNota;
     }
     else if (tipoAccion === 'AVANZAR') {
         const candado = estaPasoBloqueado(client, viewingStep);
         if (candado.bloqueado) {
-            return alert(`🔒 Este contacto corresponde al ${candado.fechaTxt}. No se puede adelantar.`);
+            return showToast(`🔒 Este contacto corresponde al ${candado.fechaTxt}. No se puede adelantar.`, 'warn');
         }
-        if (!selectedReason) return alert("Selecciona un motivo del listado superior.");
-        let nextStep = viewingStep + 1;
+        if (!selectedReason) return showToast("Selecciona un comentario del listado superior.", 'warn');
+        const nextStep = viewingStep + 1;
 
-        if (client.agendo === 'SI' || client.contactado === 'PERDIDO' || client.paso_actual >= finalIdx) {
-            updateObj.agendo = 'NO';
-            updateObj.contactado = esRezagado ? 'DEMORADO' : 'PENDIENTE';
-            updateObj.motivo_pausa = '';
+        if (client.agendo === 'SI' || client.contactado === 'PERDIDO' || (client.paso_actual || 0) >= finalIdx) {
+            setField('agendo', 'NO');
+            setField('contactado', esRezagado ? 'DEMORADO' : 'PENDIENTE');
+            setField('motivo_pausa', '');
         }
 
         // SALTO AUTOMÁTICO 1: Rezagado cumple sus 3 pasos -> Pasa a Base Inactivos (8 contactos)
         if (esRezagado && nextStep >= 3) {
             brincoAInactivo = true;
-            updateObj.origen_inactivo = client.tab_type || 'activos';
-            updateObj.tab_type = 'inactivos';
-            updateObj.es_rezagado = false;
-            updateObj.contactado = 'PENDIENTE';
-            updateObj.agendo = 'NO';
-            updateObj.fecha_cita = null;
-            updateObj.paso_actual = 0;
-            updateObj.fecha_ingreso_inactivo = fechaHoyISO;
-            logMsg = `${fechaLog} | Paso 3 (Rezagado): ${selectedReason} → PASE AUTOMÁTICO A INACTIVOS (8 contactos).`;
+            setField('origen_inactivo', client.tab_type || 'activos');
+            setField('tab_type', 'inactivos');
+            setField('es_rezagado', false);
+            setField('contactado', 'PENDIENTE');
+            setField('agendo', 'NO');
+            setField('fecha_cita', null);
+            setField('paso_actual', 0);
+            setField('fecha_ingreso_inactivo', fechaHoyISO);
+            logMsg = `${fechaLog} | Paso 3 (Rezagado): ${comentarioCombinado} → PASE AUTOMÁTICO A INACTIVOS (8 contactos).`;
         }
         // SALTO AUTOMÁTICO 2: Inactivo cumple sus 8 pasos -> Pasa a Perdidos Definitivos y se borra de clientes
         else if (esInactivo && nextStep >= 8) {
             brincoAPerdidoDefinitivo = true;
-            logMsg = `${fechaLog} | Paso 8 (Inactivo): ${selectedReason} → PERDIDO DEFINITIVO (Ciclo 4 meses agotado).`;
+            logMsg = `${fechaLog} | Paso 8 (Inactivo): ${comentarioCombinado} → PERDIDO DEFINITIVO (Ciclo 4 meses agotado).`;
+        }
+        // Último contacto normal (Día Cero = índice 6 -> Cierre = 7)
+        else if (!esRezagado && !esInactivo && viewingStep === finalIdx - 1) {
+            setField('paso_actual', nextStep);
+            logMsg = `${fechaLog} | Paso 7 (Día Cero): ${comentarioCombinado}`;
         }
         else {
-            updateObj.paso_actual = nextStep;
-            logMsg = `${fechaLog} | Paso ${viewingStep + 1}: ${selectedReason}`;
+            setField('paso_actual', nextStep);
+            logMsg = `${fechaLog} | Paso ${viewingStep + 1}: ${comentarioCombinado}`;
         }
-        document.getElementById('timeline-reason').value = "";
     }
 
-    const nuevasLlamadas = [...(client.llamadas || []), logMsg];
-    updateObj.llamadas = nuevasLlamadas;
+    const nuevasLlamadasLocal = [...(client.llamadas || []), logMsg];
+    updateFirestore.llamadas = arrayUnion(logMsg);
+    updateLocal.llamadas = nuevasLlamadasLocal;
 
+    isSavingTimeline = true;
     document.getElementById('action-desc').textContent = "Guardando en la nube...";
     document.getElementById('action-buttons').innerHTML = "";
 
-    if (brincoAPerdidoDefinitivo) {
-        const recordDefinitivo = {
-            ...client,
-            contactado: 'PERDIDO_DEFINITIVO',
-            agendo: 'NO',
-            paso_actual: 8,
-            llamadas: nuevasLlamadas,
-            fecha_perdido_definitivo: fechaHoyISO,
-            mes_perdido_definitivo: fechaHoyISO.slice(0, 7)
-        };
-        await setDoc(doc(db, "perdidos_definitivos", client.firebaseId), recordDefinitivo);
-        await deleteDoc(doc(db, "clientes", client.firebaseId));
+    try {
+        if (brincoAPerdidoDefinitivo) {
+            const recordDefinitivo = {
+                ...client,
+                contactado: 'PERDIDO_DEFINITIVO',
+                agendo: 'NO',
+                paso_actual: 8,
+                llamadas: nuevasLlamadasLocal,
+                fecha_perdido_definitivo: fechaHoyISO,
+                mes_perdido_definitivo: fechaHoyISO.slice(0, 7)
+            };
+            const batch = writeBatch(db);
+            batch.set(doc(db, "perdidos_definitivos", client.firebaseId), recordDefinitivo);
+            batch.delete(doc(db, "clientes", client.firebaseId));
+            await batch.commit();
+
+            registrarAuditoriaSilenciosa({
+                client,
+                tipoAccion: 'AVANZAR',
+                pasoPrevio,
+                comentario: `${comentarioAuditoria} [PERDIDO DEFINITIVO]`
+            });
+
+            const idxToRemove = activeDatabase.findIndex(c => c && c.firebaseId === client.firebaseId);
+            if (idxToRemove !== -1) activeDatabase.splice(idxToRemove, 1);
+            editingClientId = null;
+
+            if (reasonEl) reasonEl.value = "";
+            if (noteEl) noteEl.value = "";
+            document.getElementById('client-modal').classList.add('hidden');
+            renderCallback();
+            showToast(`${client.cliente} completó 8 contactos en Inactivos y pasó a Perdidos Definitivos.`, 'info', 5200);
+            return;
+        }
+
+        await updateDoc(doc(db, "clientes", client.firebaseId), updateFirestore);
 
         registrarAuditoriaSilenciosa({
             client,
-            tipoAccion: 'AVANZAR',
-            pasoPrevio,
-            comentario: `${comentarioAuditoria} [PERDIDO DEFINITIVO]`
+            tipoAccion: tipoAccion === 'NOTA_EXTRA' ? 'AVANZAR' : tipoAccion,
+            pasoPrevio: tipoAccion === 'NOTA_EXTRA' ? Math.max(0, finalIdx - 1) : pasoPrevio,
+            comentario: comentarioAuditoria
         });
 
-        activeDatabase.splice(editingIndex, 1);
-        document.getElementById('client-modal').classList.add('hidden');
+        Object.assign(client, updateLocal);
+        if (reasonEl) reasonEl.value = "";
+        if (noteEl) noteEl.value = "";
+
+        const newFinalIdx = getFinalStepIndex(client);
+        viewingStep = Math.min(client.paso_actual || 0, newFinalIdx);
+        renderTimelineUI(client);
+        renderModalHistory(client);
         renderCallback();
-        alert(`📦 ${client.cliente} completó sus 8 contactos en Inactivos.\n\nFue movido al historial de Perdidos Definitivos (visible en KPIs Admin) y retirado de la base activa.`);
-        return;
-    }
 
-    await updateDoc(doc(db, "clientes", client.firebaseId), updateObj);
-
-    registrarAuditoriaSilenciosa({
-        client,
-        tipoAccion,
-        pasoPrevio,
-        comentario: comentarioAuditoria
-    });
-
-    Object.assign(client, updateObj);
-    const newFinalIdx = getStepsForClient(client).length - 1;
-    viewingStep = Math.min(client.paso_actual || 0, newFinalIdx);
-    renderTimelineUI(client);
-    renderModalHistory(client);
-    renderCallback();
-
-    if (brincoAInactivo) {
-        alert(`🔄 ${client.cliente} completó sus 3 contactos en Rezagados.\n\nSe transfirió automáticamente a BASE INACTIVOS con ciclo de 8 contactos (cada 15 días).`);
+        if (brincoAInactivo) {
+            showToast(`${client.cliente} pasó automáticamente a BASE INACTIVOS (8 contactos cada 15 días).`, 'info', 5000);
+        } else if (tipoAccion === 'EXITO_CITA') {
+            showToast(`Cita agendada para ${client.cliente}.`, 'success');
+        } else if (tipoAccion === 'CONFIRMAR_PAUSA') {
+            showToast(`Cliente marcado como perdido.`, 'warn');
+        } else {
+            showToast(`Gestión guardada correctamente.`, 'success', 2400);
+        }
+    } catch (err) {
+        console.error("Error al guardar gestión en Firebase:", err);
+        renderTimelineUI(client);
+        showToast("Error de conexión al guardar. Revisa tu internet o cuota de Firebase e intenta de nuevo.", 'error', 5000);
+    } finally {
+        isSavingTimeline = false;
     }
 };
 //#endregion
 
 //#region SECCIÓN 4: FUNCIONES GLOBALES DE MODALES EXTRAS
 function renderModalHistory(client) {
-    document.getElementById('modal-history').innerHTML = (client.llamadas || []).length === 0
+    const historyEl = document.getElementById('modal-history');
+    if (!historyEl) return;
+    const items = Array.isArray(client.llamadas) ? client.llamadas : [];
+    historyEl.innerHTML = items.length === 0
         ? "<em>Sin historial previo.</em>"
-        : (client.llamadas || []).slice().reverse().map((f) => `<div style="margin-bottom:8px; border-bottom: 1px solid rgba(84,74,63,0.12); padding-bottom: 5px; color:#6e655c;">${f}</div>`).join('');
+        : items.slice().reverse().map((f) => `<div style="margin-bottom:8px; border-bottom: 1px solid rgba(84,74,63,0.12); padding-bottom: 5px; color:#6e655c;">${escapeHtml(f)}</div>`).join('');
 }
 
-window.abrirModalProactivo = function (index) {
-    proactivoIndex = index;
-    document.getElementById('proactivo-name').textContent = activeDatabase[index].cliente;
-    document.getElementById('proactivo-vin-text').textContent = activeDatabase[index].vin || 'N/D';
+window.abrirModalProactivo = function (clientRef) {
+    const client = resolveClient(clientRef);
+    if (!client) return;
+    proactivoClientId = client.firebaseId;
+    document.getElementById('proactivo-name').textContent = client.cliente || 'Sin Nombre';
+    document.getElementById('proactivo-vin-text').textContent = client.vin || 'N/D';
     document.getElementById('proactivo-modal').classList.remove('hidden');
 };
 //#endregion
